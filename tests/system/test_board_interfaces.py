@@ -35,10 +35,12 @@ def test_shield_kernel_modules_load(shield):
     # Built into some kernels (Ubuntu builds i2c-dev in): listed in modules.builtin.
     builtin = {ln.rsplit("/", 1)[-1].removesuffix(".ko").replace("-", "_") for ln in
                shield.sh("cat /lib/modules/$(uname -r)/modules.builtin 2>/dev/null", check=False).split()}
+    # The modem's control/data driver follows its USB composition (profile modem.control).
+    wwan = "cdc_mbim" if shield.board.modem.control == "mbim" else "qmi_wwan"
     if shield.imx:
-        drivers = ("leds_gpio", "gpio_keys", "e1000e", "vhci_hcd", "i2c_dev", "qcserial", "qmi_wwan", "cdc_wdm")
+        drivers = ("leds_gpio", "gpio_keys", "e1000e", "vhci_hcd", "i2c_dev", "qcserial", wwan, "cdc_wdm")
     else:
-        drivers = ("gpio_sim", "uleds", "vhci_hcd", "i2c_dev", "i2c_tiny_usb", "qcserial", "qmi_wwan", "cdc_wdm")
+        drivers = ("gpio_sim", "uleds", "vhci_hcd", "i2c_dev", "i2c_tiny_usb", "qcserial", wwan, "cdc_wdm")
     for m in drivers:
         assert m in mods or m in builtin, f"{m} not loaded"
 

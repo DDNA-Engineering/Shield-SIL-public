@@ -22,7 +22,7 @@ boot() {
 			want=$(jsonfilter -i "$state" -e '@.busids[*]' 2>/dev/null | wc -l)
 			have=$(awk '$3 == "006"' "$vhci" | wc -l)
 			if [ "$want" -gt 0 ] && [ "$have" -ge "$want" ]; then
-				# Let the drivers bind (qcserial, qmi_wwan, cdc-wdm) and hotplug run.
+				# Let the drivers bind (qcserial, cdc_mbim or qmi_wwan, cdc-wdm) and hotplug run.
 				sleep 3
 				logger -t shield-usbip "coldplug: $have USB devices attached after ${n}s"
 				return 0

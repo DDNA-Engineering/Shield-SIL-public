@@ -9,7 +9,7 @@
 #
 # This agent keeps every listed device attached through vhci_hcd, so the
 # guest sees them as ordinary USB devices with upstream drivers (qcserial,
-# qmi_wwan, cdc-wdm, i2c-tiny-usb). Devices are attached in list order, one at
+# cdc_mbim or qmi_wwan, cdc-wdm, i2c-tiny-usb). Devices are attached in list order, one at
 # a time, so their bus numbers are stable (the first I2C adapter is i2c-0,
 # the second i2c-1). A device the host unplugs (the modem rebooting or
 # re-enumerating) drops off and is attached again as soon as the host offers

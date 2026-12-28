@@ -1,4 +1,5 @@
-"""The EM7595 over USB/IP: enumeration, AT on ttyUSB2 and QMI on cdc-wdm0.
+"""The EM7595 over USB/IP in its QMI composition: enumeration, AT on ttyUSB2
+and QMI on cdc-wdm0 (the MBIM composition is in test_em7595_mbim.py).
 
 The QMI client below does what libqmi does for ModemManager: allocate a client
 ID over CTL, send requests with SEND_ENCAPSULATED_COMMAND, wait for the
@@ -38,6 +39,7 @@ def boot(board, seconds=30):
 @pytest.fixture
 def board():
     b = Board(Profile.load())
+    b.modem.control = "qmi"
     boot(b)
     return b
 

@@ -180,3 +180,34 @@ def test_nothing_else_on_the_bus(board):
         board.i2c_transfer(1, 0x50, b"\x00", 1)
     with pytest.raises(ValueError):
         board.i2c_transfer(7, TPS, b"\x03", 0)
+
+
+def test_registers_read_like_a_shield_v15(board, bm):
+    """Values read from a Shield v1.5 over the same proxy."""
+    assert bm.tps_read(0x01, 4) == b"ACES"
+    assert bm.tps_read(0x0F, 4) == bytes([0x60, 0x11, 0x09, 0xF8])
+    assert bm.bq_read(0x00, 1)[0] == 0x04  # VSYSMIN 3500 mV
+    assert struct.unpack(">H", bm.bq_read(0x01, 2))[0] * 10 == 4200  # VREG mV
+    assert struct.unpack(">H", bm.bq_read(0x03, 2))[0] * 10 == 1000  # ICHG mA
+    assert struct.unpack(">H", bm.bq_read(0x06, 2))[0] * 10 == 3000  # IINDPM mA
+    assert bm.bq_read(0x0F, 1)[0] == 0xA2
+    assert bm.bq_read(0x2E, 1)[0] == 0x40
+
+
+def test_pd_power_reports_vbus_stat_and_adcs(board, bm):
+    board.step(1.0)
+    assert (bm.bq_read(0x1C, 1)[0] >> 1) & 0xF == 0x8
+    bm.vbat_once()
+    vbus = struct.unpack(">H", bm.bq_read(0x35, 2))[0]
+    assert vbus == round(board.pd.contract_v * 1000)
+    assert struct.unpack(">H", bm.bq_read(0x31, 2))[0] > 0
+    assert struct.unpack(">h", bm.bq_read(0x41, 2))[0] == round(board.thermal.board_c * 2)
+
+
+def test_no_battery_reads_open_pin_voltage(board, bm):
+    """A Shield v1.5 with no cell read about 150 mV on VBAT and ~3.86 V on VSYS."""
+    board.battery.present = False
+    board.step(1.0)
+    assert bm.vbat_once() == 150
+    assert struct.unpack(">H", bm.bq_read(0x3D, 2))[0] == 3860
+    assert bm.bq_read(0x1D, 1)[0] & 0x01 == 0

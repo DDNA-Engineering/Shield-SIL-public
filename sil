@@ -5,8 +5,10 @@
 #   ./sil build [image...|--all] build guest images (default: the profile's image)
 #   ./sil test  [image] [pytest args]   system tests against one image (builds it if missing)
 #   ./sil unit                   unit tests (no VM)
-#   ./sil up    [image] [--internet]  boot the emulated Shield and keep it running (Ctrl-C stops);
-#                                --internet: its uplinks use this machine's real internet
+#   ./sil up    [image] [--internet] [--cpu-mhz 1600]  boot the emulated Shield and keep it running
+#                                (Ctrl-C stops); --internet: its uplinks use this machine's real
+#                                internet; --cpu-mhz: emulate a 1.6 GHz Shield (default 1.8 GHz).
+#                                SIL_CPU_MHZ=1600 does the same for ./sil test and ./sil all
 #   ./sil ssh   [cmd...]         root shell (or a command) on the running Shield, from its LAN (OpenWrt)
 #   ./sil lan   [cmd...]         shell (or a command) on the simulated LAN client
 #   ./sil button [seconds]       press the front-panel button (default 0.3 s; long press: e.g. 3)
@@ -44,7 +46,10 @@ build() { run sil image/build.sh "$@"; }
 system_tests() {
 	local image="$1"; shift
 	built "$image" || build "$image"
-	run sil python -m pytest tests/system -v -rs --sil-image "$image" "$@"
+	# Test paths given after the image replace the default of the whole suite.
+	local suite=tests/system a
+	for a in "$@"; do case "$a" in tests/*) suite=""; break ;; esac; done
+	run ${SIL_MODEM_RESETS:+-e SIL_MODEM_RESETS} ${SIL_CPU_MHZ:+-e SIL_CPU_MHZ} sil python -m pytest $suite -v -rs --sil-image "$image" "$@"
 }
 
 cmd="${1:-help}"; shift || true
@@ -56,12 +61,16 @@ case "$cmd" in
 	         run sil python -m pytest tests/unit -q
 	         system_tests "$image" ;;
 	up)      image="" opts=()
-	         for a in "$@"; do
-	           case "$a" in
-	             --internet) opts+=(--internet) ;;
-	             -*) echo "unknown option for up: $a (./sil help)" >&2; exit 2 ;;
-	             *)  image="$a" ;;
+	         while [ $# -gt 0 ]; do
+	           case "$1" in
+	             --internet)  opts+=(--internet) ;;
+	             --cpu-mhz)   [ $# -ge 2 ] || { echo "--cpu-mhz needs a value: 1800 or 1600" >&2; exit 2; }
+	                          opts+=(--cpu-mhz "$2"); shift ;;
+	             --cpu-mhz=*) opts+=(--cpu-mhz "${1#--cpu-mhz=}") ;;
+	             -*) echo "unknown option for up: $1 (./sil help)" >&2; exit 2 ;;
+	             *)  image="$1" ;;
 	           esac
+	           shift
 	         done
 	         image="${image:-$DEFAULT_IMAGE}"
 	         ensure_host_image
@@ -78,6 +87,6 @@ case "$cmd" in
 	         else docker exec "$UP" ip netns exec sil0-lan "$@"; fi ;;
 	images)  ensure_host_image; run sil image/build.sh --list ;;
 	shell)   ensure_host_image; run sil bash ;;
-	help|-h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+	help|-h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
 	*)       echo "unknown command: $cmd (./sil help)" >&2; exit 2 ;;
 esac

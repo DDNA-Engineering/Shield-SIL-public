@@ -86,7 +86,7 @@ shims and host models. Done so far:
 | Interface on Shield | Host model | Guest side |
 | --- | --- | --- |
 | `/dev/i2c-1`: TPS25751 at 0x20, BQ25792 at 0x6B behind its `I2Cr`/`I2Cw` 4CC proxy | `peripherals/charger.py`, `Board.i2c_transfer()`; fault hooks in `Board.charger_faults` | not yet wired |
-| EM7595 on USB (`1199:c081`, AT on `ttyUSB2`, QMI on `cdc-wdm0`), SIM routing through GPIO `shield:cell:sim-select` and UIM slots 1/2 (used by ModemManager) | `peripherals/modem.py`: AT command set, QMI UIM slot status/switch, boot and re-enumeration, fastboot (`1199:c082`), NV slot; fault hooks in `Board.modem.faults` | not yet wired |
+| EM7595 on USB (`1199:c081`, AT on `ttyUSB2`, MBIM (or QMI) on `cdc-wdm0`), SIM routing through GPIO `shield:cell:sim-select` and UIM slots 1/2 (used by ModemManager) | `peripherals/modem.py`: AT command set, QMI UIM slot status/switch, boot and re-enumeration, fastboot (`1199:c082`), NV slot; fault hooks in `Board.modem.faults` | not yet wired |
 
 The register-level contract is in the `charger.py` docstring (from the TI
 TPS25751 and BQ25792 datasheets) and is checked by an i2c-dev client in
@@ -111,9 +111,22 @@ the guest sees as an unplug; it re-attaches when the bus ID is listed again.
 
 ### EM7595 (`1-1`)
 
-`src/shield_sil/usbip/em7595.py`. Interfaces 0 (DM), 2 (NMEA), 3 (AT) and 8
-(QMI) in the Sierra layout that upstream `qcserial` and `qmi_wwan` bind, so
-the guest gets ttyUSB0-2, cdc-wdm0 and wwan0 with no custom drivers.
+`src/shield_sil/usbip/em7595.py`. Interfaces 0 (DM), 2 (NMEA) and 3 (AT) in
+the Sierra layout upstream `qcserial` binds, then the control/data function
+set by `modem.control` in the profile:
+
+* `mbim` (default, as on Shield v1.5): interface 4 `GPS` (no driver), an IAD,
+  MBIM control interface 12 and data interface 13 (alt 0 idle, alt 1 bulk),
+  with the unit's CDC Header, Union, MBIM and MBIM Extended descriptors, so
+  upstream `cdc_mbim` binds and ModemManager reaches it through `mbim-proxy`.
+  `src/shield_sil/usbip/mbim.py` answers MBIM 1.0 Basic Connect and passes
+  QMI-over-MBIM frames to the QMI firmware below; data is NTB16 with `IPS`
+  session signatures.
+* `qmi`: interface 8, which upstream `qmi_wwan` binds.
+
+Either way the guest gets ttyUSB0-2, cdc-wdm0 and wwan0 with no custom drivers.
+Both were checked against the real libmbim 1.30 and libqmi 1.34 clients
+(`mbimcli`, `qmicli --device-open-mbim`).
 
 * AT on ttyUSB2 goes to `Modem.at` (echo until `ATE0`). DM and NMEA are silent.
 * QMI (`src/shield_sil/usbip/qmi.py`) covers CTL, DMS, NAS, UIM, WDS and WDA

@@ -29,6 +29,14 @@ BQ25792 registers modelled:
   a conversion; the chip clears ``ADC_EN`` when it is done.
 * 0x33 ``IBAT_ADC`` (signed mA) and 0x3B ``VBAT_ADC`` (mV), both MSB first.
 * 0x48 ``PART_INFORMATION``: 0x08 for a BQ25792.
+* ADCs: 0x31 ``IBUS_ADC`` (mA), 0x35 ``VBUS_ADC``, 0x3D ``VSYS_ADC`` (mV),
+  0x3F ``TS_ADC`` (0.0977 %/LSB), 0x41 ``TDIE_ADC`` (0.5 C/LSB), MSB first.
+
+Values not driven by the board model (charge voltage and current limits,
+VSYSMIN, the control registers, TS) start at what a Shield v1.5 read back over
+this same proxy, not at datasheet reset
+defaults. That unit had no battery fitted: its VBAT ADC read about 150 mV, not
+0, which is modelled for ``battery_present = False``.
 
 Faults can be injected (see ``ChargerFaults``).
 """
@@ -43,7 +51,12 @@ from typing import Protocol
 TPS25751_ADDR = 0x20
 BQ25792_ADDR = 0x6B
 
+TPS_REG_ID = 0x01
 TPS_REG_MODE = 0x03
+TPS_REG_VERSION = 0x0F
+# What a Shield v1.5's TPS25751 returned for registers 0x01 and 0x0F.
+TPS_SHIELD_ID = b"ACES"
+TPS_SHIELD_VERSION = b"\x60\x11\x09\xf8"
 TPS_REG_CMD1 = 0x08
 TPS_REG_DATA1 = 0x09
 TPS_MODE_APP = b"APP "
@@ -53,15 +66,47 @@ TPS_4CC_I2CR = b"I2Cr"
 TPS_4CC_I2CW = b"I2Cw"
 TPS_DATA1_LEN = 64
 
+BQ_REG_VSYSMIN = 0x00
+BQ_REG_VREG = 0x01
+BQ_REG_ICHG = 0x03
+BQ_REG_IINDPM = 0x06
+BQ_REG_CTRL0 = 0x0F
 BQ_REG_STATUS0 = 0x1B
 BQ_REG_STATUS1 = 0x1C
 BQ_REG_STATUS2 = 0x1D
 BQ_REG_ADC_CTRL = 0x2E
+BQ_REG_STATUS4 = 0x1F
+BQ_REG_IBUS = 0x31
 BQ_REG_IBAT = 0x33
+BQ_REG_VBUS = 0x35
 BQ_REG_VBAT = 0x3B
+BQ_REG_VSYS = 0x3D
+BQ_REG_TS = 0x3F
+BQ_REG_TDIE = 0x41
 BQ_REG_PART_INFO = 0x48
 BQ_PART_INFO_BQ25792 = 0x08
 BQ_ADC_EN = 0x80
+# VBUS_STAT (REG1C bits 4:1) a Shield v1.5 reports on its USB-PD supply.
+BQ_VBUS_STAT_PD = 0x8
+# VBAT ADC with no cell on the BAT pin (measured on a Shield v1.5).
+BQ_VBAT_OPEN_MV = 150
+# Minimum system voltage the charger regulates VSYS to without a battery
+# (VSYS_ADC read 3854-3877 mV on a Shield v1.5 with VSYSMIN = 3500 mV).
+BQ_VSYS_NO_BATTERY_MV = 3860
+
+# Register values read from a Shield v1.5 over the TPS25751 proxy.
+BQ_SHIELD_REGS = {
+    BQ_REG_VSYSMIN: b"\x04",       # 3500 mV
+    BQ_REG_VREG: b"\x01\xa4",     # 4200 mV charge voltage
+    BQ_REG_ICHG: b"\x00\x64",     # 1000 mA charge current
+    BQ_REG_IINDPM: b"\x01\x2c",   # 3000 mA input current limit
+    BQ_REG_CTRL0: b"\xa2",         # EN_CHG set
+    0x14: b"\x9c",
+    0x18: b"\x54",
+    BQ_REG_ADC_CTRL: b"\x40",      # one-shot mode, ADC idle
+    BQ_REG_STATUS4: b"\x18",
+    BQ_REG_TS: b"\x03\x64",       # 84.8 % of REGN
+}
 
 # CHG_STAT values (REG1C bits 7:5).
 CHG_NOT_CHARGING = 0
@@ -168,6 +213,9 @@ class ChargerInputs:
     vbat_mv: int = 0
     ibat_ma: int = 0
     chg_stat: int = CHG_NOT_CHARGING
+    vbus_mv: int = 0
+    ibus_ma: int = 0
+    die_c: float = 25.0
 
 
 class Bq25792:
@@ -177,15 +225,22 @@ class Bq25792:
         self._inputs = inputs
         self.faults = faults
         self.regs = bytearray(0x49)
+        for reg, value in BQ_SHIELD_REGS.items():
+            self.regs[reg : reg + len(value)] = value
         self.regs[BQ_REG_PART_INFO] = BQ_PART_INFO_BQ25792
         self.conversions = 0
         self._adc_vbat = 0
         self._adc_ibat = 0
+        self._adc_vbus = 0
+        self._adc_ibus = 0
+        self._adc_vsys = 0
+        self._adc_tdie = 0
 
     def _refresh_status(self) -> None:
         s = self._inputs()
         self.regs[BQ_REG_STATUS0] = 0x0F if s.vbus_present else 0x00
-        self.regs[BQ_REG_STATUS1] = (s.chg_stat & 0x7) << 5
+        vbus_stat = BQ_VBUS_STAT_PD if s.vbus_present else 0
+        self.regs[BQ_REG_STATUS1] = ((s.chg_stat & 0x7) << 5) | (vbus_stat << 1)
         self.regs[BQ_REG_STATUS2] = 0x01 if s.battery_present else 0x00
 
     def _convert(self) -> None:
@@ -194,8 +249,15 @@ class Bq25792:
         if self.faults.vbat_glitches:
             self._adc_vbat = self.faults.vbat_glitches.pop(0) & 0xFFFF
         else:
-            self._adc_vbat = max(s.vbat_mv, 0) if s.battery_present else 0
+            self._adc_vbat = max(s.vbat_mv, 0) if s.battery_present else BQ_VBAT_OPEN_MV
         self._adc_ibat = s.ibat_ma
+        self._adc_vbus = max(s.vbus_mv, 0) if s.vbus_present else 0
+        self._adc_ibus = max(s.ibus_ma, 0) if s.vbus_present else 0
+        if s.battery_present:
+            self._adc_vsys = max(s.vbat_mv, 0)
+        else:
+            self._adc_vsys = BQ_VSYS_NO_BATTERY_MV if s.vbus_present else 0
+        self._adc_tdie = round(s.die_c * 2)
 
     def read_regs(self, reg: int, n: int) -> bytes:
         if self.faults.bq_absent:
@@ -204,6 +266,10 @@ class Bq25792:
         regs = bytearray(self.regs)
         struct.pack_into(">H", regs, BQ_REG_VBAT, self._adc_vbat)
         struct.pack_into(">h", regs, BQ_REG_IBAT, max(min(self._adc_ibat, 32767), -32768))
+        struct.pack_into(">H", regs, BQ_REG_IBUS, min(self._adc_ibus, 0xFFFF))
+        struct.pack_into(">H", regs, BQ_REG_VBUS, min(self._adc_vbus, 0xFFFF))
+        struct.pack_into(">H", regs, BQ_REG_VSYS, min(self._adc_vsys, 0xFFFF))
+        struct.pack_into(">h", regs, BQ_REG_TDIE, max(min(self._adc_tdie, 32767), -32768))
         out = bytes(regs[reg : reg + n])
         if len(out) != n:
             raise I2cError(f"BQ25792 read past register map (0x{reg:02x}+{n})")
@@ -268,6 +334,10 @@ class Tps25751:
     def _register(self, reg: int) -> bytes:
         if reg == TPS_REG_MODE:
             return self.faults.tps_mode
+        if reg == TPS_REG_ID:
+            return TPS_SHIELD_ID
+        if reg == TPS_REG_VERSION:
+            return TPS_SHIELD_VERSION
         if reg == TPS_REG_CMD1:
             return self._cmd1
         if reg == TPS_REG_DATA1:

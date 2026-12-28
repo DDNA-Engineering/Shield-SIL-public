@@ -2,10 +2,11 @@
 
 What the SIL has been checked against, and what it has not.
 
-**No result from this SIL has been compared with a real Shield unit.** Every
-behaviour below is checked against the SIL's own models and against upstream
-software, not against hardware. Treat results as "the software does X when the
-modelled hardware does Y", not as a measurement of a Shield.
+**The SIL has been compared with real Shield v1.5 units only in part**: CPU clock, RAM, eMMC layout, interfaces, the
+charger's registers, the modem's USB and MBIM behaviour, and a shell-loop speed
+reference. The tests below check behaviour against the SIL's own models and
+against upstream software, not against hardware. Treat results as "the software
+does X when the modelled hardware does Y", not as a measurement of a Shield.
 
 ## Where tests run
 
@@ -59,6 +60,11 @@ rebuilt from official sources:
 | OpenWrt 25.12.3 | 47 passed, 3 skipped, 0 failed (1 h 33 min) |
 | Ubuntu 26.04 | 34 passed, 16 skipped, 0 failed (1 h 00 min) |
 
+For v1.1.0 (2026-12-28, same workstation, with the MBIM modem, the 1.8 GHz
+default and the reboot fix), `openwrt-24.10.3` was run again: 49 passed,
+3 skipped, 0 failed (1 h 24 min). The other images were not run again for
+v1.1.0.
+
 OpenWrt 23.05.6 has not had a full run since the eMMC and driver-interface work;
 it keeps the older plain-disk setup.
 
@@ -78,12 +84,13 @@ The i.MX 8M Plus images (patched QEMU `imx8mp-evk`, [imx8mp.md](imx8mp.md)),
 
 | Gap | Effect | Status |
 | --- | --- | --- |
-| No real-unit comparison | Model parameters (battery capacity, internal resistance, thermal constants, CPU speed) are placeholders; see [assumptions.md](assumptions.md) | needs a Shield unit |
-| CPU speed target from the datasheet | Each core is limited to 5336 DMIPS (A53 at 1.8 GHz, published figure); not a Shield measurement | replace with a unit's Dhrystone score ([calibration.md](calibration.md)) |
+| Partial real-unit comparison | First comparison with a Shield v1.5: CPU clock, RAM, eMMC layout, interfaces and a shell-loop speed reference. Battery, power and thermal parameters are still placeholders ([assumptions.md](assumptions.md)); the modem's MBIM services and MBIMEx 3.0 formats are the unit's, a few MBIM values are not | eMMC size (29.1 GiB on a unit), IPv4v6 cellular bearer |
+| CPU speed target partly published | Each core is limited to 5336 DMIPS (4743 at `--cpu-mhz 1600`): a clock read on a Shield times a published A53 per-MHz score. A shell-loop time measured on a unit is checked too | replace with a unit's Dhrystone score ([calibration.md](calibration.md)) |
 | Generic kernels on virt | The `virt` images run the generic OpenWrt `armsr` or Ubuntu arm64 kernel, not the i.MX8M Plus kernel and device tree. Ubuntu's eMMC drivers are modules, so it boots with the generic initrd (Shield's Ubuntu boots without one) | closed by the `-imx8mp` images (TF-A, U-Boot, the release's imx kernel or Ubuntu's own kernel, Shield SIL device tree; [imx8mp.md](imx8mp.md)). Ubuntu there still boots with the generic initrd |
 | Wi-Fi radio is simulated | `mac80211_hwsim` and the Linux Wi-Fi stack, not the NXP IW611 and its driver; no RF range or interference. SSID and key are SIL defaults | by design (QEMU cannot emulate the IW611) |
 | Button is a USB HID device | Same `BTN_0` event and `/etc/rc.button` path as gpio-keys; the input device's name and bus differ | by design on `virt`; on the `-imx8mp` images the button is `gpio-keys` on a SoC GPIO |
 | mwan3 only on OpenWrt | Ubuntu fails over on carrier loss only (route metrics) | by design for now |
 | OpenWrt 23.05.6 | No eMMC, driver interfaces or ModemManager: cellular data on a stand-in NIC (`eth2`) | kept as the older baseline |
+| Rare cellular stall after a modem reset (MBIM) | Seen once in four full runs on `openwrt-24.10.3` (2026-12-24), never in 120 back-to-back resets (`SIL_MODEM_RESETS`). ModemManager dropped and re-created the modem while netifd's `modemmanager` proto was between `--enable` and `--set-allowed-modes`; the proto got "couldn't find modem", blocked restarts, and `wanb` stayed down for the rest of the run. An uplink timeout now saves the whole guest log (`diag-*-guest.log`) | root cause open; diagnostics in place |
 | Modem re-attach miss | After a board reset the guest's USB/IP agent `shield-usbip` sometimes misses the modem coming back (about twice per full 25.12.3 run, not seen on 24.10.3 or Ubuntu in the last runs). It used to leave the modem off for about 7 minutes; the agent's re-check every 10 s now re-attaches it and logs `found by the periodic re-check`. Why the fast path misses the change is not known | bounded to 10 s; root cause open |
 | Timing | QEMU emulates the instruction set, not A53 timing; the speed limit bounds a core's Dhrystone score, not cache, memory or eMMC timing | needs a Shield unit |

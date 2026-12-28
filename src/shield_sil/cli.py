@@ -24,6 +24,8 @@ def _load(args: argparse.Namespace) -> Profile:
             overrides[key] = val
     if getattr(args, "internet", False):
         overrides["network.internet"] = "host"
+    if getattr(args, "cpu_mhz", None) is not None:
+        overrides["compute.cpu_mhz"] = args.cpu_mhz
     overrides.update(parse_set(args.set))
     image = args.image if args.image is not None else (os.environ.get("SIL_IMAGE") or None)
     return Profile.load(args.profile or os.environ.get("SIL_PROFILE") or None, overrides, image=image)
@@ -146,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--disk", help="disk image to boot instead of the profile's image.disk")
     ap.add_argument("--kernel", help="kernel to boot instead of image.kernel ('' boots the disk)")
     ap.add_argument("--guest", help="guest adapter: openwrt | linux")
+    ap.add_argument("--cpu-mhz", type=int, metavar="MHZ",
+                    help="Shield CPU clock to emulate: 1800 (default) or 1600; "
+                         "see [compute.cpu_speeds] in the profile")
     ap.add_argument("--internet", action="store_true",
                     help="route the Shield's uplinks to the real internet through this machine "
                          "(network.internet=host)")

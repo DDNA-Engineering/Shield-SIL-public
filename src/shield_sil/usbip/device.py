@@ -60,6 +60,8 @@ class Interface:
     endpoints: list[Endpoint] = field(default_factory=list)
     name: str = ""
     extra: bytes = b""  # class-specific descriptors placed before the endpoints
+    alt: int = 0  # bAlternateSetting; one Interface per (number, alt)
+    prefix: bytes = b""  # descriptors placed before this one (an IAD)
 
 
 @dataclass
@@ -99,18 +101,23 @@ class UsbDevice:
     manufacturer = ""
     product = ""
     serial = ""
+    config_attributes = 0x80  # bus-powered
+    max_power = 250  # x 2 mA
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.interfaces: list[Interface] = []
         self.configuration = 0
+        self.alt_settings: dict[int, int] = {}  # interface number -> selected alt
         self._pending: dict[int, deque[tuple[int, int, Completion]]] = {}
         self._data: dict[int, deque[bytes]] = {}
 
     # --- descriptors ---------------------------------------------------
     def _strings(self) -> list[str]:
         out = [self.manufacturer, self.product, self.serial]
-        out += [i.name for i in self.interfaces if i.name]
+        for i in self.interfaces:
+            if i.name and i.name not in out:
+                out.append(i.name)
         return out
 
     def _string_index(self, s: str) -> int:
@@ -124,17 +131,26 @@ class UsbDevice:
             self._string_index(self.serial), 1,
         )
 
+    def interface_numbers(self) -> list[int]:
+        return sorted({i.number for i in self.interfaces})
+
+    def active_interfaces(self) -> list[Interface]:
+        """The selected alternate setting of every interface."""
+        return [i for i in self.interfaces if i.alt == self.alt_settings.get(i.number, 0)]
+
     def config_descriptor(self) -> bytes:
         body = b""
         for itf in self.interfaces:
-            body += struct.pack("<BBBBBBBBB", 9, DT_INTERFACE, itf.number, 0, len(itf.endpoints),
-                                itf.cls, itf.subclass, itf.protocol, self._string_index(itf.name))
+            body += itf.prefix
+            body += struct.pack("<BBBBBBBBB", 9, DT_INTERFACE, itf.number, itf.alt,
+                                len(itf.endpoints), itf.cls, itf.subclass, itf.protocol,
+                                self._string_index(itf.name))
             body += itf.extra
             for ep in itf.endpoints:
                 body += struct.pack("<BBBBHB", 7, DT_ENDPOINT, ep.address, ep.kind,
                                     ep.max_packet, ep.interval)
-        head = struct.pack("<BBHBBBBB", 9, DT_CONFIG, 9 + len(body), len(self.interfaces), 1, 0,
-                           0x80, 250)
+        head = struct.pack("<BBHBBBBB", 9, DT_CONFIG, 9 + len(body), len(self.interface_numbers()),
+                           1, 0, self.config_attributes, self.max_power)
         return head + body
 
     def string_descriptor(self, index: int) -> bytes:
@@ -147,7 +163,7 @@ class UsbDevice:
         return bytes([2 + len(raw), DT_STRING]) + raw
 
     def endpoint(self, address: int) -> Endpoint | None:
-        for itf in self.interfaces:
+        for itf in self.active_interfaces():
             for ep in itf.endpoints:
                 if ep.address == address:
                     return ep
@@ -176,15 +192,26 @@ class UsbDevice:
             return bytes([self.configuration])
         if s.request == REQ_SET_CONFIGURATION:
             self.configuration = s.value & 0xFF
+            self.alt_settings.clear()
             return b""
         if s.request == REQ_GET_INTERFACE:
-            return b"\x00"
-        if s.request in (REQ_SET_INTERFACE, REQ_CLEAR_FEATURE, REQ_SET_FEATURE, REQ_SET_ADDRESS):
+            return bytes([self.alt_settings.get(s.index & 0xFF, 0)])
+        if s.request == REQ_SET_INTERFACE:
+            number, alt = s.index & 0xFF, s.value & 0xFF
+            if not any(i.number == number and i.alt == alt for i in self.interfaces):
+                raise Stall
+            self.alt_settings[number] = alt
+            self.set_interface(number, alt)
+            return b""
+        if s.request in (REQ_CLEAR_FEATURE, REQ_SET_FEATURE, REQ_SET_ADDRESS):
             return b""
         raise Stall
 
     def class_request(self, setup: Setup, data: bytes) -> bytes:
         raise Stall
+
+    def set_interface(self, number: int, alt: int) -> None:
+        """The host selected alternate setting ``alt`` of interface ``number``."""
 
     # --- other endpoints -----------------------------------------------
     def out_transfer(self, ep: int, data: bytes) -> None:
@@ -230,6 +257,7 @@ class UsbDevice:
                     done(ESHUTDOWN, b"")
             self._data.clear()
             self.configuration = 0
+            self.alt_settings.clear()
 
     def close(self) -> None:
         """The server is shutting down; stop any background work."""

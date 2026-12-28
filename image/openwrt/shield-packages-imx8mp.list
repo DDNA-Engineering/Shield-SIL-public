@@ -11,13 +11,17 @@
 # LuCI and rpcd, which the release builds add.
 luci
 
-# Cellular (stock EM7595 over USB): qcserial AT/DM ports, QMI net + control,
-# ModemManager drives it as the 'wanb' interface.
+# Cellular (stock EM7595 over USB): qcserial AT/DM ports and the control/data
+# function, MBIM (cdc_mbim, mbim-proxy from libmbim) as on Shield v1.5 or QMI
+# (qmi_wwan), whichever composition the SIL's modem presents
+# (profile modem.control). ModemManager drives it as the 'wanb' interface.
 kmod-usb-serial-qualcomm
 kmod-usb-serial-option
+kmod-usb-net-cdc-mbim
 kmod-usb-net-qmi-wwan
 kmod-usb-wdm
 modemmanager
+mbim-utils
 qmi-utils
 
 # WAN failover between wan (eth) and wanb (cellular).

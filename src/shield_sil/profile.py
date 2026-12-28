@@ -17,6 +17,7 @@ Environment variables do the same for test runs:
     SIL_DISK      image.disk          SIL_KERNEL   image.kernel
     SIL_APPEND    image.append        SIL_GUEST    guest.adapter
     SIL_INTERNET  network.internet ("host": uplinks reach the real internet)
+    SIL_CPU_MHZ   compute.cpu_mhz (a clock listed in [compute.cpu_speeds])
     SIL_SET       extra "section.key=value" pairs, separated by ';'
 """
 
@@ -39,6 +40,7 @@ _ENV_KEYS = {
     "SIL_APPEND": "image.append",
     "SIL_GUEST": "guest.adapter",
     "SIL_INTERNET": "network.internet",
+    "SIL_CPU_MHZ": "compute.cpu_mhz",
 }
 
 
@@ -66,6 +68,29 @@ def env_overrides(environ: dict[str, str] | None = None) -> dict[str, Any]:
     if env.get("SIL_SET"):
         out.update(parse_set([p for p in env["SIL_SET"].split(";") if p.strip()]))
     return out
+
+
+def _apply_cpu_speed(data: dict[str, Any]) -> None:
+    """Fill compute.cpu_cap's speed references from [compute.cpu_speeds.<cpu_mhz>].
+
+    Shield units ship with a 1.6 or a 1.8 GHz module, so the profile lists the
+    references for each clock and ``compute.cpu_mhz`` picks one. A profile
+    without the table keeps whatever its cpu_cap says.
+    """
+    c = data.get("compute", {})
+    speeds = c.get("cpu_speeds")
+    if not speeds:
+        return
+    try:
+        mhz = int(c["cpu_mhz"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f"compute.cpu_mhz must be a whole number, got {c.get('cpu_mhz')!r}") from None
+    entry = speeds.get(str(mhz))
+    if entry is None:
+        known = ", ".join(sorted(speeds, key=int))
+        raise ValueError(f"compute.cpu_mhz = {mhz} has no [compute.cpu_speeds.{mhz}]; known clocks: {known}")
+    c["cpu_mhz"] = mhz
+    c.setdefault("cpu_cap", {}).update(entry)
 
 
 @dataclass(frozen=True)
@@ -110,6 +135,7 @@ class Profile:
             if not key:
                 raise ValueError(f"override key must be section.key, got {dotted!r}")
             data.setdefault(section, {})[key] = value
+        _apply_cpu_speed(data)
         prof = cls(path=p, data=data)
         prof.validate()
         return prof

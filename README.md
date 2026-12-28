@@ -122,7 +122,7 @@ It prints `ready in N s` once the Shield has booted, after about 2 to 3 minutes
 | `./sil build [image...\|--all]` | build guest images (default: the profile's image) |
 | `./sil test [image] [pytest args]` | system tests against one image (builds it if missing) |
 | `./sil unit` | unit tests, no VM |
-| `./sil up [image] [--internet]` | boot the emulated Shield and keep it running (`Ctrl-C` stops); `--internet` gives it your real internet ([below](#using-your-own-internet)) |
+| `./sil up [image] [--internet] [--cpu-mhz 1600]` | boot the emulated Shield and keep it running (`Ctrl-C` stops); `--internet` gives it your real internet ([below](#using-your-own-internet)); `--cpu-mhz 1600` emulates a 1.6 GHz Shield instead of the default 1.8 GHz (`SIL_CPU_MHZ=1600` does the same for `./sil test` and `./sil all`) |
 | `./sil ssh [cmd...]` | root shell, or one command, on the running Shield from its LAN |
 | `./sil lan [cmd...]` | shell, or one command, on the simulated LAN client |
 | `./sil button [seconds]` | press the front-panel button (default 0.3 s) |
@@ -168,7 +168,7 @@ flowchart LR
 
     subgraph HW["Hardware models"]
         direction TB
-        MODEM["EM7595 modem<br/>AT · QMI · SIM slots"]
+        MODEM["EM7595 modem<br/>AT · MBIM · QMI · SIM slots"]
         PWR["Battery + BMS<br/>TPS25751 · BQ25792"]
         MISC["LEDs · GPIOs · button<br/>SoC thermal"]
         USBIP["USB/IP server<br/>+ virtio-serial bus"]
@@ -219,7 +219,7 @@ is no boot counter or automatic rollback. Details in
 | i.MX8M Plus, 4x Cortex-A53, 4 GB RAM | QEMU `virt`, `-cpu cortex-a53 -smp 4 -m 4096M`; host CPU capped to 4 cores and each core to the A53's datasheet speed |
 | 32 GB eMMC, U-Boot, A/B slots, watchdog | QEMU eMMC (boot0, boot1 and 32 GiB) with Shield's GPT layout per OS; upstream U-Boot; hardware watchdog fed by procd on OpenWrt |
 | 2x GbE (LAN, WAN) | virtio NICs `eth0` (LAN) and `eth1` (WAN) on wires that can be cut, delayed, dropped or rate-limited |
-| M.2 cellular modem (Sierra EM7595) | EM7595 on USB (AT, QMI, `wwan0` raw IP) driven by ModemManager; link quality follows signal strength |
+| M.2 cellular modem (Sierra EM7595) | EM7595 on USB (AT, MBIM as on Shield v1.5 or QMI, `wwan0` raw IP) driven by ModemManager; link quality follows signal strength |
 | 1S battery, TPS25751 PD controller, BQ25792 charger | battery and charge-loop model; TPS25751 and BQ25792 register models on guest I2C bus 1 |
 | USB-C power (PD sink) | PD contract negotiation at 5, 9, 12, 15 or 20 V; plug and unplug |
 | USB-C data (`usb0`) | Shield's USB network gadget (CDC Ethernet over USB/IP) in `br-lan`, with a simulated laptop as USB host |
@@ -373,6 +373,10 @@ The two OpenWrt `-imx8mp` runs predate the last two changes (QEMU patch 0013
 and Shield's pin map). Those were re-checked with a full `openwrt-25.12.3-imx8mp`
 run and the board and button tests on all three `-imx8mp` images, with no failure.
 
+For v1.1.0 (2026-12-28) `openwrt-24.10.3` was run again on the same
+workstation: 49 passed, 3 skipped, 0 failed (1 h 24 min). The other images
+were not run again.
+
 Ubuntu skips the tests for features it does not have (A/B slots, mwan3, ubus,
 `/etc/rc.button`). `openwrt-23.05.6` has not had a full run since the eMMC and
 driver-interface work. The per-test breakdown for each image is in
@@ -387,8 +391,8 @@ USB devices, which is usually enough to tell a harness fault from a guest one.
 
 | Limitation | What it means | Status |
 | --- | --- | --- |
-| **Not validated on hardware** | No result has been compared with a real Shield. Battery capacity and curve, idle power, thermal constants and CPU speed are placeholders ([docs/assumptions.md](docs/assumptions.md)) | needs a Shield unit |
-| **CPU speed from the datasheet** | Each core is held to the A53's published Dhrystone score at 1.8 GHz (5336 DMIPS), not a measurement of a Shield ([docs/calibration.md](docs/calibration.md)). A host slower than a Shield, such as any host without KVM, stays slower | needs a Shield unit |
+| **Partly validated on hardware** | Compared once with a real Shield v1.5: CPU clock, RAM, eMMC layout, interfaces and a shell-loop speed reference. Battery capacity and curve, idle power and thermal constants are still placeholders; the modem's MBIM services and MBIMEx 3.0 formats are the unit's, a few MBIM values are not ([docs/assumptions.md](docs/assumptions.md)) | eMMC size (29.1 GiB on a unit), IPv4v6 cellular bearer |
+| **CPU speed partly from published figures** | Each core is held to the A53's published Dhrystone score at Shield's clock: 1.8 GHz by default (5336 DMIPS), 1.6 GHz with `--cpu-mhz 1600` (4743 DMIPS), both seen on units, and a shell loop must take no less time than on a Shield ([docs/calibration.md](docs/calibration.md)). A host slower than a Shield, such as any host without KVM, stays slower | needs a Shield unit |
 | **Timing** | QEMU reproduces the instruction set, not A53 timing. The speed cap bounds Dhrystone, not cache, memory or eMMC timing | needs a Shield unit |
 | **Generic kernel** | The default images run the generic OpenWrt `armsr` or Ubuntu arm64 kernel on QEMU `virt`. The `-imx8mp` images run the i.MX 8M Plus kernel, TF-A and U-Boot on an emulated SoC with the SIL's own device tree; there the second GbE port is a PCIe NIC and there is no thermal sensor ([docs/imx8mp.md](docs/imx8mp.md)) | use the `-imx8mp` images (OpenWrt 24.10.3, 25.12.3, Ubuntu 26.04) |
 | **Simulated Wi-Fi radio** | `mac80211_hwsim` and the standard Linux Wi-Fi stack, not the NXP IW611 driver; no RF range or interference; SSID and key are SIL defaults | by design |
@@ -397,6 +401,7 @@ USB devices, which is usually enough to tell a harness fault from a guest one.
 | **OpenWrt 23.05.6 is the old setup** | No eMMC, driver interfaces or ModemManager; cellular data runs on a stand-in NIC | kept as a baseline |
 | **mwan3 hotplug ordering** | On OpenWrt 24.10 and 25.12, mwan3 2.12 can run a stale `disconnected` event after a quick WAN unplug and replug, which leaves `wan` out of the `wan_wanb` policy. Between tests the harness detects this, restarts mwan3 and records a warning ([docs/guest-interfaces.md](docs/guest-interfaces.md#known-issue-mwan3-hotplug-ordering)) | looks like an mwan3 issue, not yet reported upstream; worked around in the harness |
 | **Rare cellular miss after a reset** | Seen once, on a 4-core cloud VM, on `openwrt-25.12.3-imx8mp`: the guest's first `simple-connect` after a board reset returned `MobileEquipment.Unknown` because the emulated modem was not data-ready yet, and netifd did not retry, so `wanb` stayed down for the rest of the run | timing in the modem model; root cause open |
+| **Rare cellular stall after a modem reset (MBIM)** | Seen once in four full runs on `openwrt-24.10.3` (2026-12-24), never in 120 back-to-back resets (`SIL_MODEM_RESETS`). ModemManager dropped and re-created the modem while netifd's `modemmanager` proto was between `--enable` and `--set-allowed-modes`; the proto got "couldn't find modem", blocked restarts, and `wanb` stayed down for the rest of the run. An uplink timeout now saves the whole guest log (`diag-*-guest.log`) | root cause open; diagnostics in place |
 | **Modem re-attach miss** | After a board reset the guest's USB/IP helper sometimes misses the emulated modem coming back (about twice per full 25.12.3 run). A re-check every 10 s re-attaches it and logs `found by the periodic re-check`; it used to cost about 7 minutes | bounded to 10 s; root cause open |
 
 ## Running without Docker

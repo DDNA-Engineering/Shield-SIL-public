@@ -12,6 +12,31 @@ def test_default_profile_matches_documented_shield_compute():
     assert c["ram_mb"] == 4096 and c["emmc_gb"] == 32
 
 
+def test_default_clock_carries_the_1800_mhz_speed_references():
+    cap = Profile.load()["compute"]["cpu_cap"]
+    assert (cap["device_dmips_per_core"], cap["device_shell_loop_s"]) == (5336, 12.99)
+
+
+def test_1600_mhz_option_switches_both_speed_references():
+    p = Profile.load(overrides={"compute.cpu_mhz": 1600})
+    c = p["compute"]
+    assert c["cpu_mhz"] == 1600
+    assert (c["cpu_cap"]["device_dmips_per_core"], c["cpu_cap"]["device_shell_loop_s"]) == (4743, 14.45)
+
+
+def test_cpu_mhz_from_the_environment():
+    from shield_sil.profile import env_overrides
+
+    p = Profile.load(overrides=env_overrides({"SIL_CPU_MHZ": "1600"}))
+    assert p["compute"]["cpu_mhz"] == 1600
+    assert p["compute"]["cpu_cap"]["device_shell_loop_s"] == 14.45
+
+
+def test_unlisted_clock_is_rejected_with_the_known_ones():
+    with pytest.raises(ValueError, match="known clocks: 1600, 1800"):
+        Profile.load(overrides={"compute.cpu_mhz": 2000})
+
+
 def test_cap_may_not_exceed_board_cores():
     p = Profile.load()
     data = copy.deepcopy(p.data)
@@ -131,3 +156,11 @@ def test_empty_image_name_boots_the_profiles_own_image_settings(tmp_path):
     p = Profile.load(overrides={"image.name": "", "image.disk": str(tmp_path / "x.img"), "image.kernel": "/k"})
     assert p.image_name == ""
     assert p.image_path("disk") == tmp_path / "x.img"
+
+
+def test_cli_cpu_mhz_flag_reaches_the_resolved_profile(capsys):
+    from shield_sil.cli import main
+
+    assert main(["--cpu-mhz", "1600", "profile"]) == 0
+    out = capsys.readouterr().out
+    assert '"cpu_mhz": 1600' in out and '"device_dmips_per_core": 4743' in out

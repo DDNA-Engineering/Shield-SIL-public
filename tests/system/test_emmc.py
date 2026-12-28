@@ -14,7 +14,7 @@ import threading
 import pytest
 
 from shield_sil.profile import Profile
-from shield_sil.sil import ShieldSIL
+from shield_sil.sil import ShieldSIL, wait_until
 
 LAYOUT = {
     "openwrt": ["config", "boot_rescu", "rootfs_rescu", "boot_a", "rootfs_a", "boot_b", "rootfs_b", "data"],
@@ -155,3 +155,15 @@ def test_manual_slot_switch_boots_slot_b_and_back(board):
     reboot(board)
     assert rootpart(board) == 5
     assert board.sh("uci get system.@system[0].description") == "kept across sysupgrade"
+
+
+@pytest.mark.guest("openwrt")
+def test_usb_devices_attach_again_after_reboot(board):
+    """A reboot drops the guest's USB/IP imports (QEMU RESET); the rebooted
+    guest attaches the adapters, button and modem again, so cellular returns."""
+    if board.cellular_mode != "modem":
+        pytest.skip("cellular is the stand-in NIC, not the EM7595 model")
+    reboot(board)
+    out = board.sh("logread | grep shield-usbip; true", check=False)
+    assert "not all attached" not in out, out
+    wait_until(lambda: board.ipv4("wwan"), timeout=300, interval=5, what="cellular after reboot")

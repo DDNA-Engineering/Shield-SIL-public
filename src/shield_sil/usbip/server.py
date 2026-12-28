@@ -59,7 +59,7 @@ class Export:
             f"/sys/devices/platform/shield-sil/usb{self.busnum}/{self.busid}".encode(),
             self.busid.encode(), self.busnum, self.devnum, SPEED_HIGH,
             d.vendor_id, d.product_id, d.bcd_device, d.device_class, d.device_subclass,
-            d.device_protocol, 1, 1, len(d.interfaces),
+            d.device_protocol, 1, 1, len(d.interface_numbers()),
         )
 
 
@@ -170,6 +170,21 @@ class UsbipServer:
     def export(self, busid: str, device: UsbDevice) -> None:
         self.exports[busid] = Export(busid, device)
 
+    def drop_sessions(self) -> int:
+        """Close every imported device's connection; returns how many were open.
+
+        For a guest reset: the guest's vhci_hcd state is gone, but over QEMU
+        user-net its TCP connections are not reset, so without this the
+        devices would stay imported by a guest that no longer exists and the
+        rebooted guest's attach would be refused.
+        """
+        with self._lock:
+            open_ = [s for s in self.sessions.values() if not s.closed.is_set()]
+            for s in self.sessions.values():
+                s.close()
+            self.sessions.clear()
+        return len(open_)
+
     def start(self) -> UsbipServer:
         self._lsock.listen(8)
         self._lsock.settimeout(0.5)
@@ -247,7 +262,7 @@ class UsbipServer:
         out = struct.pack(">HHII", USBIP_VERSION, OP_REP_DEVLIST, 0, len(avail))
         for e in avail:
             out += e.block()
-            for itf in e.device.interfaces:
+            for itf in (i for i in e.device.interfaces if i.alt == 0):
                 out += struct.pack(">BBBx", itf.cls, itf.subclass, itf.protocol)
         return out
 

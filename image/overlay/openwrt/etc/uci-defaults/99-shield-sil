@@ -12,7 +12,7 @@ for d in /sys/class/net/*; do
 done
 
 # Cellular uplink 'wanb'. As on Shield, ModemManager drives the EM7595 and
-# brings up its QMI data interface wwan0. The SIL attaches the modem over
+# brings up its data interface wwan0 (MBIM on Shield v1.5). The SIL attaches the modem over
 # USB/IP (board.conf: modem_usb_dev).
 . /usr/share/shield-sil/board.conf
 modem_dev=$(modem_usb_dev)

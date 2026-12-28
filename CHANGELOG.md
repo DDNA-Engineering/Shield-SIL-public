@@ -3,6 +3,63 @@
 All notable changes to Shield SIL are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## v1.1.0 (2026-12-28)
+
+First release compared with real Shield v1.5 units. Highlights: the EM7595
+modem now speaks MBIM as the real one does, the CPU clock comes from real units
+(1.8 GHz by default, 1.6 GHz as an option), and the modem comes back after a
+guest reboot.
+
+### Fixed
+
+- **USB devices come back after a guest reboot.** Over QEMU user-net a
+  rebooting guest never resets its USB/IP connections, so the server kept the
+  i2c adapters, button and modem imported by the old guest and refused the new
+  one's attach; after any reboot the modem never reappeared and cellular stayed
+  down. The SIL now listens for QEMU's RESET event on a second QMP socket and
+  drops every USB/IP session, as a real host's reboot does.
+  `test_usb_devices_attach_again_after_reboot` (eMMC images) checks it.
+
+### Changed
+
+- **CPU clock from real Shields: 1.8 GHz by default, 1.6 GHz as an option.**
+  Shield v1.5 units ship with either clock, depending on the i.MX 8M Plus
+  speed grade fitted. The profile lists the speed references for each clock in
+  `[compute.cpu_speeds]` and `compute.cpu_mhz` picks one: 1800 (default) uses
+  5336 DMIPS per core and a 12.99 s shell loop, 1600 uses 4743 and 14.45 s.
+  Pick 1.6 GHz with `./sil up --cpu-mhz 1600`, `shield-sil --cpu-mhz 1600`, or
+  `SIL_CPU_MHZ=1600` for `./sil test` / `./sil all`.
+- **Shell-loop speed check.** `device_shell_loop_s` (measured on units) and
+  `test_shell_loop_not_faster_than_device`.
+- **Charger registers from a unit.** The BQ25792 model returns the unit's
+  VBUS_STAT, open-pin VBAT and VSYS readings with no battery fitted.
+- **EM7595 over MBIM, as on Shield v1.5.** The modem now presents the unit's
+  MBIM composition (`cdc_mbim` on interfaces 12/13, `GPS` interface 4, the
+  unit's functional descriptors) and answers MBIM Basic Connect plus QMI over
+  MBIM; data runs in NTB16 blocks. `modem.control = "qmi"` keeps the old QMI
+  composition. Guest images add `kmod-usb-net-cdc-mbim` and `mbim-utils`.
+  Firmware string is the unit's (`SWIX12C_02.02.03.00`).
+- **EM7595 MBIM services from the unit.** The modem now lists the unit's 19
+  MBIM services and answers the MBIMEx version exchange as the unit does
+  (MBIM 1.00 / MBIMEx 3.00), then uses the v2/v3 layouts ModemManager parses.
+  New: MS Basic Connect Extensions (system and device caps, slot mappings and
+  slot status, LTE attach configuration and status, PCO, base stations,
+  location, modem configuration, provisioned contexts v2, device reset), ATDS
+  signal and location, SMS (empty PDU store), UICC low-level access
+  (application list, GID1/GID2 reads; `Sim.gid1`/`gid2`), SAR, and Basic
+  Connect preferred providers, network idle hint, emergency mode and IP packet
+  filters. Uplink rate is the unit's 100 Mb/s.
+- **Modem reset soak.** `SIL_MODEM_RESETS=<n> ./sil test <image>
+  tests/system/test_modem_resets.py` power-cycles the modem n times and stops at
+  the first that cellular does not recover from. `./sil test` now runs only the
+  test paths given, when any are. An uplink timeout also saves `mmcli -L`,
+  `ifstatus wanb` and the whole guest log to the run directory.
+
+### Known issues
+
+- **Rare cellular stall after a modem reset** (once in four full runs; see
+  README "Known limitations").
+
 ## v1.0.0 (2026-11-12)
 
 First release. Shield SIL boots a real OpenWrt or Ubuntu image on an emulated

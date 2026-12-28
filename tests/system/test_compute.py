@@ -38,3 +38,24 @@ def test_sil_is_not_faster_than_device(shield):
     assert dmips <= ref * 1.05, (
         f"a SIL core runs {dmips:.0f} DMIPS, a Shield core {ref}: speed limit not applied "
         f"({shield.speed})")
+
+
+def test_shell_loop_not_faster_than_device(shield):
+    """A BusyBox ash loop takes no less time than on a Shield.
+
+    A second speed reference next to Dhrystone, measured on a real Shield v1.5 with
+    the same OpenWrt release and BusyBox, so it needs no published figure.
+    """
+    ref = float(shield.profile["compute"]["cpu_cap"].get("device_shell_loop_s", 0) or 0)
+    if not ref:
+        pytest.skip("no device_shell_loop_s in the profile")
+    if shield.guest.kind != "openwrt":
+        pytest.skip("reference measured with BusyBox ash on OpenWrt")
+    loop = "i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done"
+    out = shield.sh(f"time sh -c '{loop}' 2>&1", timeout=300)
+    m = re.search(r"real\s+(\d+)m\s*([\d.]+)s", out)
+    assert m, out
+    secs = int(m.group(1)) * 60 + float(m.group(2))
+    assert secs >= ref * 0.95, (
+        f"the loop took {secs:.2f} s in the SIL, {ref} s on a Shield: a SIL core is faster "
+        f"({shield.speed})")

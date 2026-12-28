@@ -10,8 +10,11 @@ SIM routing on Shield:
 * Changing the slot, or the card behind slot 1, restarts the modem and it
   re-enumerates on USB (ModemManager gives it a new index).
 
-USB identity: ``1199:c081`` with QMI (``cdc-wdm0``/``wwan0``) and serial ports,
-AT on ``ttyUSB2``. In fastboot the module shows as ``1199:c082`` with one vendor
+USB identity: ``1199:c081`` with a control/data function (``cdc-wdm0``/``wwan0``)
+and serial ports, AT on ``ttyUSB2``. The control function is MBIM, as on a
+Shield v1.5 (``cdc_mbim``; QMI reaches the firmware through MBIM's QMI
+service), or QMI (``qmi_wwan`` on interface 8), the other USB composition the
+EM7595 offers (``control``). In fastboot the module shows as ``1199:c082`` with one vendor
 interface and nothing else; only a cold boot (cell rfkill or card power)
 recovers it.
 
@@ -102,6 +105,9 @@ class Sim:
     mcc_mnc: str = "00101"
     msin: str = "0000000001"
     iccid: str = ""
+    msisdn: str = ""  # own number, if the SIM stores one
+    gid1: bytes | None = None  # EF_GID1 / EF_GID2; None: the file is not on the card
+    gid2: bytes | None = None
 
     def __post_init__(self) -> None:
         if not self.iccid:
@@ -138,6 +144,8 @@ class Modem:
     sims: dict[str, Sim] = field(default_factory=dict)
     faults: ModemFaults = field(default_factory=ModemFaults)
     wedged: bool = False
+    # USB composition: "mbim" (cdc_mbim, as on Shield v1.5) or "qmi" (qmi_wwan).
+    control: str = "mbim"
     fastboot: bool = False
     # Persistent in modem NV (survives power cycles): selected UIM slot, 1-based.
     nv_slot: int = 1
@@ -153,6 +161,8 @@ class Modem:
         unknown = set(self.slots) - set(SIM_ROUTES)
         if unknown:
             raise ValueError(f"unknown SIM holders {sorted(unknown)}; Shield has {sorted(SIM_ROUTES)}")
+        if self.control not in ("mbim", "qmi"):
+            raise ValueError(f"modem control {self.control!r}: expected 'mbim' or 'qmi'")
         if self.active_slot not in self.slots:
             raise ValueError(f"active_slot {self.active_slot!r} not in {self.slots}")
         if len(self.imei) == 14:
@@ -199,7 +209,8 @@ class Modem:
         """Host-side nodes the module exposes right now."""
         uid = self.usb_id
         if uid == USB_ID_NORMAL:
-            return {"qmi": "cdc-wdm0", "net": "wwan0", "dm": "ttyUSB0", "nmea": "ttyUSB1", "at": AT_PORT}
+            return {self.control: "cdc-wdm0", "net": "wwan0", "dm": "ttyUSB0", "nmea": "ttyUSB1",
+                    "at": AT_PORT}
         if uid == USB_ID_FASTBOOT:
             return {"fastboot": "1199:c082"}
         return {}
@@ -286,7 +297,7 @@ class Modem:
 
     # --- QMI (what ModemManager does over cdc-wdm0) -----------------------
     def _qmi_ready(self) -> None:
-        if self.interfaces.get("qmi") is None:
+        if self.interfaces.get(self.control) is None:
             raise ModemGone("cdc-wdm0 not present")
         if self.wedged:
             raise ModemTimeout("QMI request timed out")

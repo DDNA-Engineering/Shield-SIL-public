@@ -10,7 +10,7 @@ Ubuntu differences are in [Ubuntu 26.04](#ubuntu-2604) below. Host-side models a
 |---|---|---|
 | `/dev/i2c-1`: TPS25751 at 0x20, BQ25792 behind it | i2c-tiny-usb adapter over USB/IP, wired to `Board.i2c_transfer` | upstream `i2c-tiny-usb`, `i2c-dev`; `shield-usbip` |
 | `/dev/i2c-0` (SoM bus) | second i2c-tiny-usb adapter, attached first so the numbering matches | same |
-| EM7595 on USB (1199:c081): ttyUSB0-2, AT on ttyUSB2, cdc-wdm0, wwan0 | USB/IP device from the host modem model; ModemManager (plugin sierra) | upstream `qcserial`, `qmi_wwan`, `cdc-wdm`, `vhci-hcd` |
+| EM7595 on USB (1199:c081): ttyUSB0-2, AT on ttyUSB2, cdc-wdm0, wwan0 | USB/IP device from the host modem model; ModemManager (plugin sierra) | upstream `qcserial`, `cdc_mbim` (or `qmi_wwan`), `cdc-wdm`, `vhci-hcd` |
 | `/sys/class/leds/{Heartbeat,System,User,WAN,WiFi,ETH,Battery}` | one uleds LED per name; every brightness change goes to the host as `led` | upstream `uleds`; `shield-board` |
 | GPIO lines `shield:cell:sim-select`, `shield:cell:full-card-power`, `shield:wifi:*`, `shield:pgood:*` | gpio-sim chip with those line names (libgpiod and `/sys/class/gpio`); outputs go to the host as `gpio`, inputs follow the host's `gpio_in` | `kmod-gpio-sim` (below); `shield-board` |
 | Front-panel button: `BTN_0` (gpio-keys) to `/etc/rc.button/BTN_0` | one-button USB HID device (busid 1-4) that `hid-input` maps to `BTN_0`; `button-hotplug` runs `/etc/rc.button/BTN_0` with `ACTION` and `SEEN`. The SIL's default handler only logs to `/var/run/shield/button.log`; install Shield's handler over it | upstream `usbhid`, `button-hotplug` |

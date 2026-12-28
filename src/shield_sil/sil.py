@@ -24,7 +24,7 @@ from .guest import Guest
 from .netlab import INTERNET_HOST, INTERNET_MODES, NetLab
 from .peripherals import Board
 from .profile import REPO_ROOT, Profile
-from .qmp import QMP
+from .qmp import QMP, QMPEvents
 from .usbip.datapath import ImpairedDataPath, TunDataPath
 from .usbip.ecm_host import EcmLaptop
 from .usbip.shield import shield_server
@@ -99,6 +99,7 @@ class ShieldSIL:
         )
         self.proc: subprocess.Popen | None = None
         self.qmp: QMP | None = None
+        self.qmp_events: QMPEvents | None = None
         self.console: Console | None = None
         self.bus: hwbus.HardwareBus | None = None
         self.usbip = None  # UsbipServer while running
@@ -142,6 +143,7 @@ class ShieldSIL:
             "-monitor", "none",
             "-serial", f"unix:{rd / 'console.sock'},server=on,wait=off",
             "-qmp", f"unix:{rd / 'qmp.sock'},server=on,wait=off",
+            "-qmp", f"unix:{rd / 'qmp-events.sock'},server=on,wait=off",
             *boot,
             *self._storage_args(),
             "-device", "virtio-rng-pci",
@@ -169,6 +171,7 @@ class ShieldSIL:
             "-monitor", "none",
             *imx8mp.qemu_hwbus_serial_args(rd / "hwstate.sock", rd / "hwcmd.sock", rd / "console.sock"),
             "-qmp", f"unix:{rd / 'qmp.sock'},server=on,wait=off",
+            "-qmp", f"unix:{rd / 'qmp-events.sock'},server=on,wait=off",
             "-rtc", "base=utc",
             *imx8mp.qemu_pci_bridge_args(),
             *self.net.qemu_netdev_args(),
@@ -255,6 +258,7 @@ class ShieldSIL:
             cap = self.profile["compute"]["cpu_cap"]
             self.cpucap = CpuCap(self.proc.pid, cap["host_cores"], cap["method"])
             self.qmp = QMP(self.run_dir / "qmp.sock")
+            self.qmp_events = QMPEvents(self.run_dir / "qmp-events.sock", self._on_qemu_event).start()
             self.console = Console(self.run_dir / "console.sock", self.run_dir / "console.log")
             self.bus = hwbus.HardwareBus(
                 self.board,
@@ -315,6 +319,9 @@ class ShieldSIL:
             except Exception:  # noqa: BLE001
                 pass
             self.qmp.close()
+        if self.qmp_events:
+            self.qmp_events.close()
+            self.qmp_events = None
         if self.proc:
             if self.cpucap:
                 self.cpucap.release()
@@ -347,6 +354,12 @@ class ShieldSIL:
                 assert self.qmp
                 self.qmp.cmd("set_link", name=role, up=up)
         self._links[role] = up
+
+    def _on_qemu_event(self, name: str, data: dict) -> None:
+        """A guest reboot or board reset drops the USB/IP devices' connections, as
+        a real host's reboot does; the rebooted guest then attaches them again."""
+        if name == "RESET" and self.usbip:
+            self.usbip.drop_sessions()
 
     def press_button(self, seconds: float) -> None:
         """Press Shield's front-panel button for ``seconds`` (returns at once).
@@ -607,7 +620,23 @@ class ShieldSIL:
             except Exception as e:  # noqa: BLE001 - keep the host-side state
                 guest = f"(guest state unavailable: {e!r})"
             out.append(guest)
-        path = self.run_dir / f"diag-{int(time.time())}.txt"
+            if self.cellular_mode == "modem":
+                # Who holds the modem: ModemManager's objects and netifd's view of wanb.
+                try:
+                    out.append(self.sh("mmcli -L 2>&1; ifstatus wanb 2>/dev/null | head -30",
+                                       timeout=60, check=False))
+                except Exception as e:  # noqa: BLE001
+                    out.append(f"(modem state unavailable: {e!r})")
+        stamp = int(time.time())
+        if self.console:
+            # The whole guest log, for tracing ModemManager and netifd around a stall.
+            try:
+                log = self.sh("logread 2>/dev/null || journalctl -b --no-pager 2>/dev/null",
+                              timeout=120, check=False)
+                (self.run_dir / f"diag-{stamp}-guest.log").write_text(log)
+            except Exception as e:  # noqa: BLE001
+                out.append(f"(guest log unavailable: {e!r})")
+        path = self.run_dir / f"diag-{stamp}.txt"
         path.write_text("\n".join(out) + "\n")
         return path
 

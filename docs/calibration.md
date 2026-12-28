@@ -4,7 +4,7 @@
 
 | Resource | Shield | SIL |
 | --- | --- | --- |
-| CPU | 4x Cortex-A53 @ 1.8 GHz | `-cpu cortex-a53 -smp 4`; `/proc/cpuinfo` reports CPU part `0xd03` |
+| CPU | 4x Cortex-A53 @ 1.8 GHz, or 1.6 GHz with `--cpu-mhz 1600` (both seen on units) | `-cpu cortex-a53 -smp 4`; `/proc/cpuinfo` reports CPU part `0xd03` |
 | RAM | 4 GB LPDDR4 | `-m 4096M` |
 | Storage | 32 GB eMMC | 32 GB eMMC (QEMU `emmc`, 32 GiB user area) on OpenWrt 24.10.3 / 25.12.3 and Ubuntu 26.04; 32 GB virtio disk on 23.05.6 |
 
@@ -37,20 +37,25 @@ nothing can make emulation faster.
 
 | | |
 | --- | --- |
-| Clock | i.MX8M Plus: 4x Cortex-A53 at up to 1.8 GHz (NXP; 1.6 GHz on industrial-grade parts) |
+| Clock | **1.8 GHz by default, 1.6 GHz as an option** (`compute.cpu_mhz`, `--cpu-mhz 1600`). Shield v1.5 units ship with either, depending on the chip's speed grade (consumer 1.8 GHz, industrial 1.6 GHz). |
 | Per-MHz score | Cortex-A53, Dhrystone 2.1, GCC 9.2 `-O3`: 3557 DMIPS at 1.2 GHz, about 2.96 DMIPS/MHz per core (TI, *AM62x Benchmarks*, SPRAD45B, sect. 2.1). Arm publishes no official A53 figure. |
-| Target | 3557 / 1200 x 1800 = **5336 DMIPS per core** |
+| Target | 3557 / 1200 x 1800 = **5336 DMIPS per core** (1.6 GHz: 4743) |
 
-This is from the datasheet clock and a published A53 measurement, not a
-measurement of a Shield. Memory, cache and eMMC speed differences are not
-included. With a Shield unit, replace it with the unit's own number:
+The clock is measured on a Shield; the per-MHz score is a published A53
+measurement, because the unit has no `dhrystone`. Memory, cache and eMMC speed
+differences are not included. A second check needs no published figure: a
+BusyBox shell loop timed on a unit (12.99 s at 1.8 GHz, 14.45 s at 1.6 GHz, `device_shell_loop_s`), which
+`test_shell_loop_not_faster_than_device` runs on the OpenWrt images. To replace
+the Dhrystone target with the unit's own number:
 
 ```sh
 echo 20000000 | dhrystone     # on the Shield, built the same way
 ```
 
 DMIPS = "Dhrystones per Second" / 1757. Put it in
-`compute.cpu_cap.device_dmips_per_core` in `config/shield-v1.5.toml`.
+`device_dmips_per_core` under `[compute.cpu_speeds.<MHz>]` in
+`config/shield-v1.5.toml`; the profile copies the entry for `compute.cpu_mhz`
+into `compute.cpu_cap` when it loads.
 `sudo -E shield-sil calibrate` boots the SIL, applies the limit and prints the
 measured score next to the target.
 

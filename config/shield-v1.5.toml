@@ -42,11 +42,16 @@ boot_timeout_s = 300
 hw_agent = true
 
 [compute]
-# i.MX8M Plus: quad-core Cortex-A53 @ 1.8 GHz.
+# i.MX8M Plus: quad-core Cortex-A53. Shield v1.5 units ship with either clock,
+# depending on the chip's speed grade:
+#   1800  consumer-grade chip; cpufreq 1.2 / 1.6 / 1.8 GHz. Default.
+#   1600  industrial-grade chip; cpufreq 1.2 / 1.6 GHz.
+# Pick one per run: ./sil up --cpu-mhz 1600 (or SIL_CPU_MHZ=1600). The speed
+# references for each clock are in [compute.cpu_speeds] below.
 cpu_model = "cortex-a53"
 cpu_cores = 4
 cpu_mhz = 1800
-# 4 GB LPDDR4. TBD: confirm against the SoM part number.
+# 4 GB LPDDR4.
 ram_mb = 4096
 # 32 GB eMMC. The disk image is grown to this size (sparse on the host).
 emmc_gb = 32
@@ -60,16 +65,29 @@ host_cores = 4.0
 # SIGSTOP/SIGCONT duty-cycle throttle as a last resort.
 method = "auto"
 # Speed limit: one emulated core may not run faster than one Shield core.
-# Reference: Dhrystone 2.1 (GCC -O3) on Cortex-A53 measures ~2.96 DMIPS/MHz
-# per core (TI SPRAD45B, AM62x Benchmarks, sect. 2.1: 3557 DMIPS at 1.2 GHz).
-# Arm publishes no official A53 figure. At the i.MX8M Plus's 1.8 GHz that is
-# 3557 / 1200 * 1800 = 5336 DMIPS per core. From the datasheet clock and a
-# published A53 measurement, NOT measured on a Shield (docs/calibration.md).
-# 0 turns the limit and its test off.
-device_dmips_per_core = 5336
+# The references (device_dmips_per_core, device_shell_loop_s) come from
+# [compute.cpu_speeds.<cpu_mhz>] and are filled in here when the profile loads.
 # After boot, measure the guest with Dhrystone and throttle each vCPU until a
 # core is no faster than device_dmips_per_core.
 limit_speed = true
+
+# Speed references per clock; compute.cpu_mhz picks one.
+# device_dmips_per_core: Dhrystone 2.1 (GCC -O3) on Cortex-A53 measures ~2.96
+#   DMIPS/MHz per core (TI SPRAD45B, AM62x Benchmarks, sect. 2.1: 3557 DMIPS at
+#   1.2 GHz); Arm publishes no official A53 figure. 3557 / 1200 * MHz. The clock
+#   is the kernel's report on a unit; the per-MHz score is published, not
+#   measured (docs/calibration.md). 0 turns the limit and its test off.
+# device_shell_loop_s: seconds for one core to run BusyBox ash
+#   `i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); done` on OpenWrt 24.10.3,
+#   measured on a Shield v1.5. test_shell_loop_not_faster_than_device
+#   checks it on the OpenWrt images. 0 turns the check off.
+[compute.cpu_speeds.1800]
+device_dmips_per_core = 5336  # 3557 / 1200 * 1800
+device_shell_loop_s = 12.99
+
+[compute.cpu_speeds.1600]
+device_dmips_per_core = 4743  # 3557 / 1200 * 1600
+device_shell_loop_s = 14.45
 
 [network]
 # Shield LAN gateway.
@@ -131,10 +149,12 @@ board_c_per_w = 6.5
 board_time_constant_s = 120.0
 
 [modem]
-# Stock 4G modem. The firmware string is a placeholder in Sierra's format,
-# not a real release.
+# Stock 4G modem, firmware as on Shield v1.5.
 model = "Sierra Wireless EM7595"
-firmware = "SWIX55C_00.00.00.00"
+firmware = "SWIX12C_02.02.03.00"
+# USB composition: "mbim" (cdc_mbim + mbim-proxy, as on Shield v1.5) or "qmi"
+# (qmi_wwan on interface 8).
+control = "mbim"
 # 2x nano SIM + 1x eSIM.
 sim_slots = ["nano1", "nano2", "esim"]
 active_slot = "nano1"

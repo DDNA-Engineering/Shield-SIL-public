@@ -167,3 +167,20 @@ def test_send_failure_with_waiting_transfers_does_not_deadlock():
     assert s.closed.is_set()
     assert dev.lock.acquire(timeout=1)
     dev.lock.release()
+
+
+def test_guest_reset_releases_imported_devices(server):
+    """After a guest reset (QEMU RESET event) the rebooted guest can attach again.
+
+    Over QEMU user-net the old guest's connection is never reset, so the
+    server must drop it itself (ShieldSIL calls drop_sessions on RESET).
+    """
+    a = Attached(server.port, "1-2")
+    with pytest.raises(ConnectionRefusedError):
+        Attached(server.port, "1-2")
+    assert server.drop_sessions() == 1
+    b = Attached(server.port, "1-2")
+    status, _ = b.control(0xC1, 1, 0, 0, 4)  # i2c-tiny-usb CMD_GET_FUNC
+    assert status == 0
+    b.close()
+    a.close()

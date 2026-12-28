@@ -29,11 +29,12 @@ Each item names what would close it.
   as an output at 1 and the cell lines as outputs; the SIL follows it. Shield's
   current tree drives the Wi-Fi enable pin with `rfkill-gpio`, while its
   documentation names `shield:wifi:enabled`; the SIL keeps that name.
-* **Cellular data path.** The EM7595 carries raw-IP on wwan0: QMI interface 8's
-  bulk endpoints are joined to a TUN in the cellular ISP's namespace
+* **Cellular data path.** The EM7595 carries raw IP on wwan0: the MBIM data
+  interface's NTB16 blocks (or, in the QMI composition, interface 8's raw-IP
+  bulk endpoints) are joined to a TUN in the cellular ISP's namespace
   (100.64.1.1/24). The bearer is fixed at 100.64.1.50/24, gateway and DNS
-  100.64.1.1. Packets flow only in raw-IP link mode with a call up and the
-  modem in service. On OpenWrt 24.10.3 and 25.12.3 this is the only cellular
+  100.64.1.1. Packets flow only with a session connected (MBIM Connect, or WDS
+  Start Network in raw-IP mode) and the modem in service. On OpenWrt 24.10.3 and 25.12.3 this is the only cellular
   path: ModemManager connects `wanb` on wwan0 (APN `internet`, IPv4). Delay,
   jitter and loss by signal strength (`sil.cell_link_for`, placeholders) are
   applied to the wwan0 packets. QMAP multiplexing and IPv6 bearers are not
@@ -44,6 +45,32 @@ Each item names what would close it.
   others get `InvalidQmiCommand`. Service versions reported by CTL are
   chosen, not read from a unit.
   *Close by:* a `qmicli --get-service-version-info` capture from a Shield.
+* **MBIM services.** The SIL's EM7595 lists the same 19 services and command
+  lists as a Shield v1.5 and answers MBIMEx 1.00/3.00 to the version exchange,
+  as the unit does. It answers the commands ModemManager
+  1.22 sends; the rest of the listed ones get `NoDeviceSupport`. Not read from
+  a unit, so chosen:
+  - the tail of the Preferred Data Classes list (mbimcli's line was cut after
+    "1xrtt, 1xevdo, 1"; the SIL reports all GSM and CDMA classes);
+  - SAR (device mode, back-off off), the SMS store (empty, 255 entries), the
+    USIM application id (`A0000000871002`, no PIX tail) and GID1/GID2 (none,
+    so `6A82`);
+  - cell identities: a synthetic serving cell (cell id `00A1B201`, PCI 1, TAC
+    1), not the unit's; the one LTE neighbour has the unit's odd shape (only
+    the serving PCI and levels);
+  - ATDS RSSI is RSRP + 29 dB, RSRQ -12 dB and RS-SNR 8 dB, from one reading.
+    The unit's Basic Connect RSSI (6) does not follow from its ATDS RSSI
+    (-77 dBm); the SIL's Basic Connect RSSI still follows the model;
+  - NTB parameters (NTB16 only, 16 KiB blocks), PIN1 disabled with 3 attempts,
+    IPv4-only PDNs (an IPv4v6 request gets IPv4).
+  The unit's SIM sits in modem slot 2 with slot 1 empty; the SIL's default SIM
+  is in slot 1 (nano1), so Slot Info Status and slot mappings report slot 0.
+  *Close by:* `mbimcli -p --ms-query-sar-config`, `--query-signal-state` next to
+  `--atds-query-signal`, and the untruncated `--query-registration-state`, from
+  a Shield.
+* **eMMC size.** A real Shield's user area is 29.1 GiB (30535680 KiB); the SIL's
+  is 32 GiB, because QEMU's `emmc` device needs a power-of-two size.
+  *Close by:* a QEMU patch for other sizes.
 * **EM7595 timings and AT text.** Boot/re-enumeration takes 20 s and
   registration 8 s (placeholders). `ATI`, `AT!GSTATUS?` and the
   `+CSQ` mapping follow the Sierra AT reference layout, not captures from a
@@ -55,8 +82,7 @@ Each item names what would close it.
 
 | Item | Placeholder | Close by |
 | --- | --- | --- |
-| RAM | 4 GB | confirm SoM part number |
-| CPU speed reference | 5336 DMIPS per core (A53 datasheet figure at 1.8 GHz) | real-unit benchmark (docs/calibration.md) |
+| CPU speed reference | 5336 DMIPS per core at the default 1.8 GHz, 4743 at 1.6 GHz (published A53 per-MHz figure at a clock read on a unit); shell-loop times measured on units (12.99 s at 1.8 GHz, 14.45 s at 1.6 GHz) | Dhrystone run on a unit (docs/calibration.md) |
 | Battery capacity | 3000 mAh | battery part number |
 | Thermal constants | 6.5 °C/W, 120 s | thermocouple log of an idle and loaded unit |
 | Battery internal resistance | 80 mΩ | pulse-load measurement on a Shield pack |

@@ -73,6 +73,7 @@ class Board:
             active_slot=m["active_slot"],
             registration_time_s=m["registration_time_s"],
             boot_time_s=m.get("boot_time_s", 20.0),
+            control=m.get("control", "mbim"),
         )
         self.leds = Leds(names=list(p["leds"]["names"]))
         self.gpio = Gpios()
@@ -105,6 +106,9 @@ class Board:
             vbat_mv=round(self.battery.voltage * 1000),
             ibat_ma=round(self.battery.current_a * 1000),
             chg_stat=self.battery.chg_stat,
+            vbus_mv=round(self.pd.contract_v * 1000),
+            ibus_ma=round(self.input_power_w / self.pd.contract_v * 1000) if self.pd.contract_v else 0,
+            die_c=self.thermal.board_c,
         )
 
     def i2c_transfer(self, bus: int, addr: int, write: bytes, read_len: int) -> bytes:
