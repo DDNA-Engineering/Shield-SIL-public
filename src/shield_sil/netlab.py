@@ -91,8 +91,8 @@ class PortPlan:
 
 
 # SIL management link: the guest's path to host-side simulator services (the
-# USB/IP server for the modem and I2C adapters). QEMU user networking, so guest
-# 10.0.2.2:<port> reaches host 127.0.0.1:<port>. It is the guest's last NIC
+# USB/IP server for the modem and I2C adapters). Restricted QEMU networking
+# forwards only the explicitly registered services. It is the guest's last NIC
 # (PCI slot 0x1f), has no gateway, and belongs to no Shield network role, so
 # LAN/WAN/failover tests never see its traffic.
 MGMT_MAC = "52:54:00:5e:00:1f"
@@ -100,20 +100,25 @@ MGMT_MAC = "52:54:00:5e:00:1f"
 # renames the NIC with this MAC to usb0.
 USB_NIC_MAC = "52:54:00:5e:00:13"
 MGMT_GUEST_IP = "10.0.2.15"
-MGMT_HOST_IP = "10.0.2.2"
+MGMT_HOST_IP = "10.0.2.4"  # dedicated guestfwd address, distinct from the slirp gateway
 
 
 # Guest port of usbipd --device (the USB-C gadget, network.usbc = "gadget").
 GADGET_USBIP_PORT = 3240
 
 
-def mgmt_netdev_args(nic_model: str, gadget_port: int | None = None, pci_bus: str | None = None) -> list[str]:
+def mgmt_netdev_args(nic_model: str, gadget_port: int | None = None, pci_bus: str | None = None,
+                     services: tuple[int, ...] = ()) -> list[str]:
     """``gadget_port``: host 127.0.0.1 port forwarded to the guest's usbipd --device.
     ``pci_bus``: the PCI bus to put the NIC on (default: the machine's root bus)."""
     fwd = f",hostfwd=tcp:127.0.0.1:{gadget_port}-{MGMT_GUEST_IP}:{GADGET_USBIP_PORT}" if gadget_port else ""
+    # USB/IP opens multiple simultaneous connections. A chardev backend would
+    # share one stream, so give each connection its own bidirectional relay.
+    for port in services:
+        fwd += f",guestfwd=tcp:{MGMT_HOST_IP}:{port:d}-cmd:socat STDIO TCP:127.0.0.1:{port:d}"
     bus = f",bus={pci_bus}" if pci_bus else ""
     return [
-        "-netdev", f"user,id=silmgmt,net=10.0.2.0/24,host=10.0.2.2,ipv6=off{fwd}",
+        "-netdev", f"user,id=silmgmt,restrict=on,net=10.0.2.0/24,host=10.0.2.2,ipv6=off{fwd}",
         "-device", f"{nic_model},netdev=silmgmt,mac={MGMT_MAC}{bus},addr=0x1f",
     ]
 
@@ -132,6 +137,7 @@ class NetLab:
     # fed by the host's USB/IP ECM host (usbip/ecm_host.py), not by a QEMU NIC.
     usbc_gadget: bool = False
     gadget_port: int | None = None  # host port forwarded to the guest's usbipd --device
+    management_ports: tuple[int, ...] = ()
     internet: bool = False  # True: uplinks reach the real internet through the host (NAT)
     # The machine's on-board NIC model for LAN (e.g. "imx.enet", the i.MX FEC),
     # or "" for a PCI NIC like the other ports; and the PCI bus for those.
@@ -166,7 +172,7 @@ class NetLab:
     # ------------------------------------------------------------------
     def qemu_netdev_args(self) -> list[str]:
         return self._role_netdev_args() + mgmt_netdev_args(
-            self.nic_model, self.gadget_port if self.usbc_gadget else None, self.pci_bus)
+            self.nic_model, self.gadget_port if self.usbc_gadget else None, self.pci_bus, self.management_ports)
 
     def _role_netdev_args(self) -> list[str]:
         args: list[str] = []
@@ -308,6 +314,10 @@ class NetLab:
         return _run(*cmd, ns=self.ns[where], check=False, timeout=timeout)
 
     def down(self, quiet: bool = False) -> None:
+        # Restore host routes and forwarding even if a child process or tap
+        # fails to stop. The fallback removes lab rules left by a crashed run.
+        (self._uplink or HostUplink(self.prefix, self.ns["inet"], self.workdir)).down()
+        self._uplink = None
         for w in self.wires.values():
             w.stop()
         self.wires.clear()
@@ -324,9 +334,6 @@ class NetLab:
         self._procs.clear()
         for role in ("lan", "usbhost"):
             _remove_netns_resolv(f"{self.prefix}-{role}")
-        # Also cleans up after a run that crashed before down().
-        (self._uplink or HostUplink(self.prefix, self.ns["inet"], self.workdir)).down()
-        self._uplink = None
         for ns in list(self.ns.values()):
             r = _run("ip", "netns", "del", ns, check=False)
             if r.returncode and not quiet and "No such file" not in r.stderr:

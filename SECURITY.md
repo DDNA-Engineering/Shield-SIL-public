@@ -10,8 +10,9 @@ We aim to acknowledge a report within 5 business days.
 
 ## Scope
 
-This repository is a test environment. It runs QEMU and network namespaces as
-root on the host, and the guest images use their upstream default credentials
+The simulator runs as root on native Linux or in a privileged container.
+Only OpenWrt builds mount the host Docker socket. Use a trusted checkout
+and trusted build inputs. Guest images use their upstream default credentials
 (OpenWrt's root login has no password). Run it only on a machine you control,
 and do not expose the SIL networks to untrusted networks.
 

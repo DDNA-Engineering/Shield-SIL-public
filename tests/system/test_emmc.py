@@ -14,6 +14,7 @@ import threading
 import pytest
 
 from shield_sil.profile import Profile
+from shield_sil.netlab import MGMT_HOST_IP
 from shield_sil.sil import ShieldSIL, wait_until
 
 LAYOUT = {
@@ -24,25 +25,30 @@ BOOT_S = 900  # one boot under TCG with the CPU cap, generous
 
 
 @pytest.fixture(scope="module")
-def board():
+def board(request):
     profile = Profile.from_env()
     if profile["image"].get("storage") != "emmc":
         pytest.skip("image does not boot from Shield's eMMC (image.storage != emmc)")
     sil = ShieldSIL(profile=profile, instance=1)
-    sil.start()
-    yield sil
-    sil.stop()
+    if sil.guest.kind == "openwrt":
+        # Register the one required HTTP service before QEMU starts.
+        src = profile.image_path("disk").parent
+        handler = functools.partial(UpgradeHandler, directory=str(src))
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        request.addfinalizer(httpd.server_close)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        request.addfinalizer(httpd.shutdown)
+        sil.net.management_ports = (httpd.server_port,)
+    with sil:
+        yield sil
 
 
-@pytest.fixture(scope="module")
-def upgrade_url(board):
-    """sysupgrade.tar served to the guest (QEMU user-net: host 127.0.0.1 is 10.0.2.2)."""
-    src = board.profile.image_path("disk").parent
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(src))
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield f"http://10.0.2.2:{httpd.server_address[1]}/sysupgrade.tar"
-    httpd.shutdown()
+class UpgradeHandler(http.server.SimpleHTTPRequestHandler):
+    def send_head(self):
+        if self.path != "/sysupgrade.tar":
+            self.send_error(404)
+            return None
+        return super().send_head()
 
 
 def rootpart(board) -> int:
@@ -117,7 +123,8 @@ def test_watchdog_resets_a_hung_board(board):
 
 
 @pytest.mark.guest("openwrt")
-def test_sysupgrade_rewrites_the_running_slot_and_keeps_config_and_data(board, upgrade_url):
+def test_sysupgrade_rewrites_the_running_slot_and_keeps_config_and_data(board):
+    upgrade_url = f"http://{MGMT_HOST_IP}:{board.net.management_ports[0]}/sysupgrade.tar"
     board.sh("uci set system.@system[0].description='kept across sysupgrade' && uci commit system")
     board.sh("echo kept > /root/data/marker && echo gone > /root/not-kept && sync")
     board.sh(f"wget -q -O /tmp/sysupgrade.tar {upgrade_url}", timeout=180)

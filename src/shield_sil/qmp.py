@@ -55,6 +55,10 @@ class QMP:
 
     def close(self) -> None:
         try:
+            self._f.close()
+        except OSError:
+            pass  # An abrupt power cut can leave an unflushed command.
+        try:
             self.sock.close()
         except OSError:
             pass
@@ -110,6 +114,8 @@ class QMPEvents:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+        self._thread.join(timeout=2)
+        self._f.close()
         try:
             self.sock.close()
         except OSError:

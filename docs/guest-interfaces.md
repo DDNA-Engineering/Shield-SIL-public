@@ -37,8 +37,9 @@ USB/IP runs over an extra guest NIC (QEMU user networking, MAC
 52:54:00:5e:00:1f, 10.0.2.15/24, no gateway). It is `eth2` on OpenWrt 24.10.3,
 25.12.3 and Ubuntu 26.04, which have no stand-in cellular NIC, and `eth3` on
 23.05.6; the logical interface (OpenWrt) or NetworkManager profile (Ubuntu) is
-`silmgmt` either way. Guest 10.0.2.2:<port> reaches
-the host's 127.0.0.1:<port>. The host publishes the server as the `usbip`
+`silmgmt` either way. QEMU uses `restrict=on` and forwards only the configured
+TCP ports on `10.0.2.4` to matching loopback services inside the simulator.
+The host publishes the server as the `usbip`
 record; `shield-usbip` attaches the listed busids in order and re-attaches a
 device (the modem after a restart) as soon as the host offers it again.
 `silmgmt` is in no firewall zone, no mwan3 interface and no Shield role, so

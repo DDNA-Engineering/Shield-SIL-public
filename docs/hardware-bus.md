@@ -58,7 +58,7 @@ ubus call shield modem_reset
 | `modem` | `model firmware responsive state usb_id enumerations active_slot modem_slot sim_select_gpio sim_present carrier signal_dbm data_up` |
 | `leds` | `{<name>: off|on|blink_slow|blink_fast}` |
 | `gpio_in` | `{"shield:pgood:<rail>": 0|1, ...}`: input lines the guest's gpio-sim chip presents |
-| `usbip` | `{"host": "10.0.2.2", "port": N, "busids": [...]}` (only while the SIL runs a USB/IP server) |
+| `usbip` | `{"host": "10.0.2.4", "port": N, "busids": [...]}` (only while the SIL runs a USB/IP server) |
 | `bus` | `seq t` (frame number and simulated time of the last frame applied) |
 
 `bms.chg_stat` is the BQ25792 `CHG_STAT` code: 0 not charging, 3 fast charge (CC), 4 taper (CV), 7 done.
@@ -96,7 +96,7 @@ switch, `AT!UIMS` fallback) is checked in `tests/unit/test_modem.py`.
 ## USB/IP devices
 
 The SIL runs a USB/IP server (`src/shield_sil/usbip/`) on host 127.0.0.1 with
-a per-run port. The guest reaches it at 10.0.2.2 over a management NIC that is
+a per-run port. The guest reaches it at 10.0.2.4 over a management NIC that is
 in no network role, and attaches the bus IDs from the `usbip` record in list
 order, so adapter numbering is stable:
 

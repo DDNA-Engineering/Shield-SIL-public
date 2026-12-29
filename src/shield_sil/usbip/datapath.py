@@ -99,7 +99,11 @@ class ImpairedDataPath:
         return new
 
     def restore(self) -> None:
-        self.set(up=True, loss_pct=0.0, delay_ms=0.0, jitter_ms=0.0, rate_mbps=0.0)
+        with self._lock:
+            self.imp = Impairment()
+            self._queue.clear()
+            self._next_free = {"uplink": 0.0, "downlink": 0.0}
+            self._lock.notify()
 
     def set_receiver(self, receiver: Receiver | None) -> None:
         self._receiver = receiver

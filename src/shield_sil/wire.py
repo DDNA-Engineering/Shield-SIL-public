@@ -120,7 +120,12 @@ class Wire:
         self.set(up=False)
 
     def restore(self) -> None:
-        self.set(up=True, loss_pct=0.0, delay_ms=0.0, jitter_ms=0.0, rate_mbps=0.0)
+        with self._lock:
+            self.imp = Impairment()
+            self._queue.clear()
+            for direction in self._dirs.values():
+                direction.next_free = 0.0
+        os.write(self._wake_w, b"x")
 
     def stats(self) -> dict:
         return {

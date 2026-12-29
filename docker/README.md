@@ -1,10 +1,15 @@
 # Running the SIL in a container
 
-The SIL needs a Linux host with root (network namespaces, taps, a CPU-cap cgroup).
-`./sil` runs every step in a privileged container built from `docker/Dockerfile`,
-so the only thing the host needs is Docker. The checkout is mounted at `/work`,
-so edits to the harness, tests or overlays take effect without rebuilding, and
-images and run logs land in `./build` as usual.
+`./sil` uses three services built from the same Docker image. All mount the
+checkout read-only at `/work`.
+
+- `check` runs unit tests and catalog checks as an unprivileged user with no
+  network, no capabilities and a writable temporary directory.
+- `builder` writes to `./build`. Only OpenWrt builds mount the host Docker
+  socket. This grants control of the Docker daemon, so use trusted sources.
+- `sil` runs QEMU, system tests and interactive shells. It needs privileges
+  for network namespaces, taps and CPU control. It writes to `./build/runs`
+  and runs without the Docker socket.
 
 Works on a Linux host with Docker, and on Windows through WSL2: clone into the
 WSL distro's own filesystem (for example `~/Shield-SIL`, not `/mnt/c` or `/mnt/d`,
@@ -13,7 +18,7 @@ which is far slower for 32 GB sparse disk images) and use Docker inside that dis
 
 ```sh
 ./sil all                      # unit tests, build openwrt-24.10.3, boot it, system tests
-./sil test ubuntu-26.04        # system tests on another image (builds it if missing)
+./sil test ubuntu-26.04        # builds the image if missing or stale
 ./sil test openwrt-24.10.3 -k network   # extra args go to pytest
 ./sil up                       # boot and keep running; Ctrl-C stops
 ./sil ssh                      # in a second terminal: root shell on the Shield (OpenWrt)
@@ -34,5 +39,5 @@ Notes
 - Each `./sil` command runs in its own container with its own network namespace,
   so `./sil test` can run while `./sil up` keeps a Shield running.
 - The OpenWrt builder pulls `openwrt/*` images through the host's Docker socket
-  (mounted into the container); it uses `docker create/cp/export` only, no bind mounts.
+  and runs the ImageBuilder and SDK containers using that daemon.
 - Disk: the images are sparse, but plan on about 30 GB with every image built.

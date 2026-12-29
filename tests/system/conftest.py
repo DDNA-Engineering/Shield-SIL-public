@@ -100,12 +100,9 @@ def _wait_uplinks(sil: ShieldSIL, what: str) -> None:
 @pytest.fixture(scope="session")
 def shield():
     """One emulated system for the whole session; reset between tests."""
-    sil = ShieldSIL(profile=_profile())
-    sil.start()
-    # Both uplinks must be usable (lease, and mwan3 online where it runs) before any test.
-    _wait_uplinks(sil, "WAN and cellular uplinks")
-    yield sil
-    sil.stop()
+    with ShieldSIL(profile=_profile()) as sil:
+        _wait_uplinks(sil, "WAN and cellular uplinks")
+        yield sil
 
 
 @pytest.fixture(autouse=True)

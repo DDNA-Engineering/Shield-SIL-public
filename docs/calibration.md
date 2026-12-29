@@ -23,9 +23,12 @@ Three mechanisms bound it:
    (`dhrystone`, built with GCC `-O3` from a pinned public copy of the original
    sources; see `image/openwrt/packages/dhrystone`). If one core scores more than
    `compute.cpu_cap.device_dmips_per_core`, each vCPU thread is put in its own
-   cgroup with a quota, and the quota is adjusted until a core is no faster than
-   that target. `./sil up` prints the result (`speed limit: ...`), and it is in
-   the run's `run.json`. Turn it off with `compute.cpu_cap.limit_speed = false`.
+   cgroup with a quota where supported. If thread quotas are unavailable,
+   the emulator shares one reduced quota or pauses all vCPUs together.
+   `run.json` records the method, whether a per-vCPU quota was applied and
+   whether calibration converged. If the measured score still exceeds the
+   target by more than 3% after six adjustments, startup fails. Turn off
+   calibration with `compute.cpu_cap.limit_speed = false`.
 3. **Check.** `test_sil_is_not_faster_than_device` measures a core again and
    fails if it is more than 5 % over the target.
 

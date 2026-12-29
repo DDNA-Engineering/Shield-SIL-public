@@ -127,19 +127,22 @@ class Board:
             load = self._load_w()
             self.system_load_w = load
 
-            pd_w = self.pd.available_w * eff
+            charger = self.bq25792
+            input_w = min(self.pd.available_w, self.pd.contract_v * charger.input_limit_a)
+            pd_w = input_w * eff
             if pd_w >= load:
                 surplus = pd_w - load
-                self.battery.step(dt, charge_power_w=surplus, load_w=0.0)
+                self.battery.step(dt, charge_power_w=surplus if charger.charge_enabled else 0.0,
+                                  load_w=0.0, limit_a=charger.charge_limit_a, limit_v=charger.voltage_limit_v)
                 charge_w = max(self.battery.current_a, 0.0) * max(self.battery.voltage, 0.0)
-                self.input_power_w = (load + charge_w) / eff
+                self.input_power_w = min(input_w, (load + charge_w) / eff)
                 self.brownout = False
                 heat = self.input_power_w - charge_w
             else:
                 # PD absent or too weak: battery carries the rest through the regulators.
                 from_batt = (load - pd_w) / eff
                 unmet = self.battery.step(dt, charge_power_w=0.0, load_w=from_batt)
-                self.input_power_w = self.pd.available_w
+                self.input_power_w = input_w
                 # The board browns out when the cell sags below power.brownout_v.
                 self.brownout = unmet > 0 or self.battery.voltage < self.brownout_v
                 heat = load / eff

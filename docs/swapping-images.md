@@ -89,6 +89,17 @@ sudo -E SIL_SET=image.storage=virtio SIL_DISK=out/my-build.img SIL_KERNEL=out/Im
 
 Each run boots a copy-on-write overlay, so the source image is never modified.
 
+After a simulated brownout, the run directory holds `power-loss.json` and the
+interrupted `disk.qcow2`. Use the qcow2 command above with that disk and the
+same firmware to test recovery. Keep the original backing image at its
+recorded path. Each recovery boot writes to a fresh overlay.
+
+The harness pauses the virtual CPUs before killing QEMU. This lets QEMU
+save its disk map without asking the guest to sync or shut down. If the
+monitor cannot pause the CPUs, the harness still cuts power and records
+`qemu_stopped: false`. In that case, even writes the guest had synced
+may be missing from the overlay.
+
 These override the catalog image's settings. To boot only your own settings,
 select no catalog image: `--set image.name=` (or `name = ""` in the profile).
 

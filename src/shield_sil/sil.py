@@ -21,10 +21,10 @@ from . import hwbus, imx8mp
 from .console import Console
 from .cpucap import CpuCap
 from .guest import Guest
-from .netlab import INTERNET_HOST, INTERNET_MODES, NetLab
+from .netlab import INTERNET_HOST, INTERNET_MODES, MGMT_HOST_IP, NetLab
 from .peripherals import Board
 from .profile import REPO_ROOT, Profile
-from .qmp import QMP, QMPEvents
+from .qmp import QMP, QMPError, QMPEvents
 from .usbip.datapath import ImpairedDataPath, TunDataPath
 from .usbip.ecm_host import EcmLaptop
 from .usbip.shield import shield_server
@@ -112,6 +112,7 @@ class ShieldSIL:
         if self.usbc_mode in ("nic", "gadget"):
             self._links["usb"] = True
         self._cell_applied: tuple | None = None
+        self.power_lost = threading.Event()
 
     # ------------------------------------------------------------------
     def _qemu_cmd(self) -> list[str]:
@@ -203,6 +204,13 @@ class ShieldSIL:
         return args
 
     def check_image(self) -> None:
+        if self.profile.image_name:
+            from .images import get
+            entry = get(self.profile.image_name)
+            # An explicitly supplied disk belongs to the caller, not the builder.
+            catalog_disk = REPO_ROOT / entry.sections["image"]["disk"]
+            if self.profile.image_path("disk") == catalog_disk and not entry.current(self.profile["compute"]["emmc_gb"]):
+                raise SILError(f"missing, stale or invalid image, run image/build.sh {entry.name}")
         for key in ("disk", "kernel", "initrd", "firmware", "tfa"):
             path = self.profile.image_path(key)
             if path and not path.exists():
@@ -228,6 +236,8 @@ class ShieldSIL:
 
     def start(self, boot_timeout: float | None = None) -> "ShieldSIL":
         self.check_image()
+        if not shutil.which("socat"):
+            raise SILError("socat is required for the restricted management link")
         boot_timeout = boot_timeout or float(self.guest.cfg.get("boot_timeout_s", 300))
         self.run_dir.mkdir(parents=True, exist_ok=True)
         # Fresh copy-on-write disk per run: the source image is never modified.
@@ -238,13 +248,12 @@ class ShieldSIL:
              "-b", str(disk.resolve()), str(self.run_dir / "disk.qcow2")],
             check=True,
         )
-        self.net.up()
         try:
-            # USB devices (i2c adapters, modem) for the guest's usbip client. QEMU
-            # user-net maps guest 10.0.2.2:<port> to host 127.0.0.1:<port>.
+            self.net.up()
             self.cell_data = ImpairedDataPath(TunDataPath(self.net.open_cell_data()))
             self.usbip = shield_server(self.board, data=self.cell_data).start()
-            self.board.usbip_endpoint = ("10.0.2.2", self.usbip.port)
+            self.net.management_ports += (self.usbip.port,)
+            self.board.usbip_endpoint = (MGMT_HOST_IP, self.usbip.port)
             if self.usbc_mode == "gadget":
                 usb = self.net.ports["usb"]
                 self.usbc_laptop = EcmLaptop(("127.0.0.1", self.net.gadget_port),
@@ -253,8 +262,8 @@ class ShieldSIL:
                 self.i2c_bridge = imx8mp.I2cBridge(self.board, self.run_dir / "i2c-bridge.sock")
                 self.gpio_bridge = imx8mp.GpioBridge(self.board, self.run_dir / "gpio-bridge.sock",
                                                      now=lambda: self.board.t)
-            log = open(self.run_dir / "qemu.log", "w")
-            self.proc = subprocess.Popen(self._qemu_cmd(), stdout=log, stderr=subprocess.STDOUT)
+            with open(self.run_dir / "qemu.log", "w") as log:
+                self.proc = subprocess.Popen(self._qemu_cmd(), stdout=log, stderr=subprocess.STDOUT)
             cap = self.profile["compute"]["cpu_cap"]
             self.cpucap = CpuCap(self.proc.pid, cap["host_cores"], cap["method"])
             self.qmp = QMP(self.run_dir / "qmp.sock")
@@ -275,10 +284,12 @@ class ShieldSIL:
             self.guest.wait_ready(self.console, timeout=max(1.0, deadline - time.monotonic()), start=start)
             if self.profile["compute"]["cpu_cap"].get("limit_speed", False):
                 self.speed = self.limit_speed()
+            self._write_manifest()
+            if self.speed and not self.speed["converged"]:
+                raise SILError(f"CPU exceeds the selected profile after calibration: {self.speed}")
         except BaseException:
             self.stop()
             raise
-        self._write_manifest()
         return self
 
     def _write_manifest(self) -> None:
@@ -291,10 +302,17 @@ class ShieldSIL:
             "cpu_cap_method": self.cpucap.method if self.cpucap else None,
             "cpu_cap_host_cores": self.profile["compute"]["cpu_cap"]["host_cores"],
             "speed_limit": self.speed,
+            "cpu_mhz": self.profile["compute"].get("cpu_mhz"),
         }
         (self.run_dir / "run.json").write_text(json.dumps(meta, indent=2) + "\n")
 
     def stop(self) -> None:
+        try:
+            self._stop_guest()
+        finally:
+            self.net.down(quiet=True)
+
+    def _stop_guest(self) -> None:
         if self.bus:
             self.bus.stop()
         for bridge in (self.gpio_bridge, self.i2c_bridge):
@@ -315,10 +333,12 @@ class ShieldSIL:
         if self.qmp:
             try:
                 with self._qmp_lock:
-                    self.qmp.cmd("quit")
+                    if self.proc and self.proc.poll() is None:
+                        self.qmp.cmd("quit")
             except Exception:  # noqa: BLE001
                 pass
             self.qmp.close()
+            self.qmp = None
         if self.qmp_events:
             self.qmp_events.close()
             self.qmp_events = None
@@ -332,7 +352,6 @@ class ShieldSIL:
                 self.proc.wait()
             if self.cpucap:
                 self.cpucap.release()
-        self.net.down(quiet=True)
 
     def __enter__(self) -> "ShieldSIL":
         return self.start()
@@ -382,6 +401,27 @@ class ShieldSIL:
         self.set_link(role, True)
 
     def _on_tick(self, board: Board) -> None:
+        if board.brownout and not self.power_lost.is_set() and self.proc is not None:
+            # Freeze the CPUs without giving guest software a shutdown or sync.
+            # QEMU can then persist its own qcow2 map for acknowledged writes.
+            self.power_lost.set()
+            record = board.snapshot()["bms"]
+            record["qemu_stopped"] = False
+            try:
+                if self.qmp and self._qmp_lock.acquire(blocking=False):
+                    try:
+                        self.qmp.sock.settimeout(2)
+                        self.qmp.cmd("stop")
+                        record["qemu_stopped"] = True
+                    finally:
+                        self._qmp_lock.release()
+            except (OSError, ValueError, QMPError):
+                pass  # A wedged monitor must not prevent the cut.
+            finally:
+                self.proc.kill()
+                (self.run_dir / "power-loss.json").write_text(json.dumps(record) + "\n")
+        if self.power_lost.is_set():
+            return
         self._sync_cellular(board)
         if self.gpio_bridge:
             self.gpio_bridge.sync_inputs()
@@ -435,8 +475,10 @@ class ShieldSIL:
             self._stale_wwan = self._wwan_ifindex() or None
         self.board.reset()
         cabled = [r for r in ("lan", "wan", "usb") if r in self._links]
-        for role in cabled:
-            self.net.wires[role].restore()
+        for wire in self.net.wires.values():
+            wire.restore()
+        if self.cell_data:
+            self.cell_data.restore()
         for role in cabled:
             if not self._links[role]:
                 self.set_link(role, True)
@@ -490,7 +532,8 @@ class ShieldSIL:
             measured = self.dmips()
         return {"target_dmips_per_core": target, "unthrottled_dmips": round(first),
                 "dmips": round(measured), "core_fraction": round(self.cpucap.core_fraction, 3),
-                "method": how}
+                "method": how, "converged": measured <= target * (1 + tolerance),
+                "per_vcpu_quota": how.endswith("-per-vcpu")}
 
     # ------------------------------------------------------------------
     # Convenience for tests

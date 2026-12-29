@@ -3,7 +3,7 @@
 #
 #   ./sil all   [image]          unit tests, build the image, boot it, system tests
 #   ./sil build [image...|--all] build guest images (default: the profile's image)
-#   ./sil test  [image] [pytest args]   system tests against one image (builds it if missing)
+#   ./sil test  [image] [pytest args]   system tests against one image (builds if missing or stale)
 #   ./sil unit                   unit tests (no VM)
 #   ./sil up    [image] [--internet] [--cpu-mhz 1600]  boot the emulated Shield and keep it running
 #                                (Ctrl-C stops); --internet: its uplinks use this machine's real
@@ -23,6 +23,7 @@ UP=shield-sil-up            # container name of the long-running `./sil up`
 DEFAULT_IMAGE=openwrt-24.10.3
 
 ensure_host_image() {
+	mkdir -p build/runs
 	docker compose build -q sil
 }
 
@@ -33,15 +34,21 @@ run() {
 	docker compose run --rm "${flags[@]}" "$@"
 }
 
-# Built: the manifest, kernel and root filesystem, and for eMMC images U-Boot and the eMMC.
 built() {
-	local d="build/images/$1"
-	[ -f "$d/image.json" ] && [ -f "$d/rootfs.ext4" ] && [ -f "$d/kernel.bin" ] || return 1
-	grep -q '"storage": "emmc"' "$d/image.json" || return 0
-	[ -f "$d/emmc.img" ] && [ -f "$d/u-boot.bin" ]
+	run check python -m shield_sil.cli image-current "$1"
 }
 
-build() { run sil image/build.sh "$@"; }
+build() {
+	local plan name builder
+	plan=$(run check python -m shield_sil.cli build-image --plan "$@") || return
+	while read -r name builder; do
+		if [ "$builder" = openwrt ]; then
+			run -v /var/run/docker.sock:/var/run/docker.sock builder image/build.sh "$name" </dev/null
+		else
+			run builder image/build.sh "$name" </dev/null
+		fi
+	done <<< "$plan"
+}
 
 system_tests() {
 	local image="$1"; shift
@@ -49,16 +56,16 @@ system_tests() {
 	# Test paths given after the image replace the default of the whole suite.
 	local suite=tests/system a
 	for a in "$@"; do case "$a" in tests/*) suite=""; break ;; esac; done
-	run ${SIL_MODEM_RESETS:+-e SIL_MODEM_RESETS} ${SIL_CPU_MHZ:+-e SIL_CPU_MHZ} sil python -m pytest $suite -v -rs --sil-image "$image" "$@"
+	run ${SIL_MODEM_RESETS:+-e SIL_MODEM_RESETS} ${SIL_CPU_MHZ:+-e SIL_CPU_MHZ} sil python -m pytest -p no:cacheprovider $suite -v -rs --sil-image "$image" "$@"
 }
 
 cmd="${1:-help}"; shift || true
 case "$cmd" in
 	build)   ensure_host_image; build "$@" ;;
-	unit)    ensure_host_image; run sil python -m pytest tests/unit -q ;;
+	unit)    ensure_host_image; run check python -m pytest -p no:cacheprovider tests/unit -q ;;
 	test)    ensure_host_image; image="${1:-$DEFAULT_IMAGE}"; shift || true; system_tests "$image" "$@" ;;
 	all)     ensure_host_image; image="${1:-$DEFAULT_IMAGE}"
-	         run sil python -m pytest tests/unit -q
+	         run check python -m pytest -p no:cacheprovider tests/unit -q
 	         system_tests "$image" ;;
 	up)      image="" opts=()
 	         while [ $# -gt 0 ]; do
@@ -85,7 +92,7 @@ case "$cmd" in
 	           -o UserKnownHostsFile=/dev/null root@192.168.100.1 "$@" ;;
 	lan)     if [ $# -eq 0 ]; then docker exec -it "$UP" ip netns exec sil0-lan bash
 	         else docker exec "$UP" ip netns exec sil0-lan "$@"; fi ;;
-	images)  ensure_host_image; run sil image/build.sh --list ;;
+	images)  ensure_host_image; run check image/build.sh --list ;;
 	shell)   ensure_host_image; run sil bash ;;
 	help|-h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
 	*)       echo "unknown command: $cmd (./sil help)" >&2; exit 2 ;;

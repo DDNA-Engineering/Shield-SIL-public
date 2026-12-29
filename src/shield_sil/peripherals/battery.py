@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from dataclasses import dataclass
+from math import sqrt
 
 from .charger import CHG_DONE, CHG_FAST_CC, CHG_NOT_CHARGING, CHG_TAPER_CV
 
@@ -77,7 +78,8 @@ class Battery:
     def charging(self) -> bool:
         return self.chg_stat not in (CHG_NOT_CHARGING, CHG_DONE)
 
-    def step(self, dt: float, charge_power_w: float, load_w: float) -> float:
+    def step(self, dt: float, charge_power_w: float, load_w: float, *,
+             limit_a: float = float("inf"), limit_v: float = float("inf")) -> float:
         """Advance ``dt`` seconds.
 
         ``charge_power_w`` is input power left over for charging (0 on battery).
@@ -96,24 +98,31 @@ class Battery:
                 self.current_a = 0.0
                 return load_w
             self.current_a = -load_w / v
-        elif charge_power_w > 0 and self.charging_enabled:
+        elif charge_power_w > 0 and self.charging_enabled and limit_a > 0 and limit_v > v:
             if self.chg_stat == CHG_DONE and self.soc > 0.95:
                 # Terminated: the charger waits for VBAT to sag below recharge.
                 self.current_a = 0.0
             else:
-                i = min(self.charge_current_a, charge_power_w / v)
+                # Input power must cover the pack's resistive loss too.
+                # Solve P = I * (OCV + I * R) for the positive current.
+                power_limit_a = 2 * charge_power_w / (v + sqrt(v * v + 4 * INTERNAL_RESISTANCE_OHM * charge_power_w))
+                i = min(self.charge_current_a, limit_a, power_limit_a)
                 if self.soc >= 0.9:
                     i *= max((1.0 - self.soc) / 0.1, 0.0)
                     self.chg_stat = CHG_TAPER_CV
                 else:
                     self.chg_stat = CHG_FAST_CC
+                cv_a = (limit_v - v) / INTERNAL_RESISTANCE_OHM
+                if cv_a < i:
+                    i = cv_a
+                    self.chg_stat = CHG_TAPER_CV
                 if self.soc >= 1.0 or (self.chg_stat == CHG_TAPER_CV and i < TERMINATION_CURRENT_A):
                     i = 0.0
                     self.chg_stat = CHG_DONE
                 self.current_a = i
         else:
             self.current_a = 0.0
-            if self.chg_stat != CHG_DONE or charge_power_w <= 0:
+            if self.chg_stat != CHG_DONE or charge_power_w <= 0 or limit_a <= 0 or limit_v <= v:
                 self.chg_stat = CHG_NOT_CHARGING
 
         delta_ah = self.current_a * dt / 3600.0

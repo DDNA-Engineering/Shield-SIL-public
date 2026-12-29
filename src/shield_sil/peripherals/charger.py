@@ -86,6 +86,7 @@ BQ_REG_TDIE = 0x41
 BQ_REG_PART_INFO = 0x48
 BQ_PART_INFO_BQ25792 = 0x08
 BQ_ADC_EN = 0x80
+BQ_EN_CHG = 0x20
 # VBUS_STAT (REG1C bits 4:1) a Shield v1.5 reports on its USB-PD supply.
 BQ_VBUS_STAT_PD = 0x8
 # VBAT ADC with no cell on the BAT pin (measured on a Shield v1.5).
@@ -235,6 +236,26 @@ class Bq25792:
         self._adc_ibus = 0
         self._adc_vsys = 0
         self._adc_tdie = 0
+
+    @property
+    def charge_enabled(self) -> bool:
+        return bool(self.regs[BQ_REG_CTRL0] & BQ_EN_CHG)
+
+    def _limit(self, reg: int, mask: int) -> float:
+        # Big-endian fields in steps of 10 mV or 10 mA.
+        return (struct.unpack_from(">H", self.regs, reg)[0] & mask) / 100
+
+    @property
+    def charge_limit_a(self) -> float:
+        return self._limit(BQ_REG_ICHG, 0x1FF)
+
+    @property
+    def input_limit_a(self) -> float:
+        return self._limit(BQ_REG_IINDPM, 0x1FF)
+
+    @property
+    def voltage_limit_v(self) -> float:
+        return self._limit(BQ_REG_VREG, 0x7FF)
 
     def _refresh_status(self) -> None:
         s = self._inputs()

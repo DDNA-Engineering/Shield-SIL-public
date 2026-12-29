@@ -49,14 +49,37 @@ class CpuCap:
             raise RuntimeError("no cgroup v2 hierarchy")
         if "cpu" not in (root / "cgroup.controllers").read_text().split():
             raise RuntimeError("cgroup v2 cpu controller not available")
-        try:
+        if "cpu" not in (root / "cgroup.subtree_control").read_text().split():
             (root / "cgroup.subtree_control").write_text("+cpu")
-        except OSError:
-            pass
         cg = root / self.name
-        cg.mkdir(exist_ok=True)
-        (cg / "cpu.max").write_text(f"{int(self.host_cores * PERIOD_US)} {PERIOD_US}")
-        self._move_threads(cg / "cgroup.threads" if (cg / "cgroup.threads").exists() else cg / "cgroup.procs", procs_only=True)
+        cg.mkdir()
+        try:
+            (cg / "cpu.max").write_text(f"{int(self.host_cores * PERIOD_US)} {PERIOD_US}")
+            if (cg / "cgroup.type").read_text().strip() == "domain invalid":
+                # Docker's populated cgroup can already be a threaded domain.
+                (cg / "cgroup.type").write_text("threaded")
+                # Move the leader first so it creates new threads inside the cap.
+                for _ in range(4):
+                    tasks = set(os.listdir(f"/proc/{self.pid}/task"))
+                    missing = tasks.difference((cg / "cgroup.threads").read_text().split())
+                    if not missing:
+                        break
+                    for tid in sorted(missing, key=lambda t: t != str(self.pid)):
+                        try:
+                            (cg / "cgroup.threads").write_text(tid)
+                        except ProcessLookupError:
+                            continue
+                else:
+                    raise OSError("QEMU thread membership did not stabilize")
+            else:
+                # Cross the domain boundary with the entire QEMU process.
+                (cg / "cgroup.procs").write_text(str(self.pid))
+        except OSError:
+            if (cg / "cgroup.type").read_text().strip() == "threaded":
+                for tid in (cg / "cgroup.threads").read_text().split():
+                    (root / "cgroup.threads").write_text(tid)
+            cg.rmdir()
+            raise
         self._cg = cg
 
     def _apply_cgroup1(self) -> None:
@@ -67,16 +90,8 @@ class CpuCap:
         cg.mkdir(exist_ok=True)
         (cg / "cpu.cfs_period_us").write_text(str(PERIOD_US))
         (cg / "cpu.cfs_quota_us").write_text(str(int(self.host_cores * PERIOD_US)))
-        self._move_threads(cg / "tasks", procs_only=False)
+        (cg / "cgroup.procs").write_text(str(self.pid))
         self._cg = cg
-
-    def _move_threads(self, target: Path, procs_only: bool) -> None:
-        if procs_only:
-            target.write_text(str(self.pid))
-            return
-        # v1 'tasks' takes thread ids; QEMU creates vCPU threads at start, so move all.
-        for tid in os.listdir(f"/proc/{self.pid}/task"):
-            target.write_text(tid)
 
     def _apply_duty(self) -> None:
         """Fallback: SIGSTOP/SIGCONT so QEMU runs a fraction of each period.
@@ -89,11 +104,14 @@ class CpuCap:
         self._thread.start()
 
     def _duty_loop(self) -> None:
-        vcpus = max(len(os.listdir(f"/proc/{self.pid}/task")) - 2, 1)
         period = 0.05
         while not self._stop.is_set():
-            # Re-read each period: set_core_fraction may lower host_cores later.
-            duty = min(self.host_cores / vcpus, 1.0)
+            # QEMU may be started before it creates its named vCPU threads.
+            try:
+                vcpus = max(len(self.vcpu_threads()), 1)
+            except FileNotFoundError:
+                return
+            duty = min(self.host_cores / vcpus, self.core_fraction)
             if duty >= 1.0:
                 time.sleep(period)
                 continue
@@ -125,10 +143,9 @@ class CpuCap:
         The overall cap (``host_cores``) bounds the whole emulator; this bounds
         each vCPU on its own, so one busy guest core runs at most as fast as one
         Shield core even on a host with fast cores to spare. Each vCPU thread gets
-        its own child cgroup (threaded on cgroup v2) with that quota. Without
-        cgroups, the overall cap is lowered to ``fraction`` per vCPU instead, which
-        bounds total throughput but not a single busy core. Returns how it was
-        applied.
+        its own child cgroup (threaded on cgroup v2) with that quota. When
+        child groups are unavailable, the shared quota must also constrain a
+        single busy core. The duty fallback pauses all vCPUs together.
         """
         fraction = max(min(fraction, 1.0), 0.01)
         tids = self.vcpu_threads()
@@ -138,26 +155,41 @@ class CpuCap:
                     child = self._cg / f"vcpu{i}"
                     child.mkdir(exist_ok=True)
                     if self.method == "cgroup2":
-                        (child / "cgroup.type").write_text("threaded")
+                        if (child / "cgroup.type").read_text().strip() != "threaded":
+                            (child / "cgroup.type").write_text("threaded")
+                        if i == 0:
+                            (self._cg / "cgroup.subtree_control").write_text("+cpu")
                         (child / "cpu.max").write_text(f"{int(fraction * PERIOD_US)} {PERIOD_US}")
                         (child / "cgroup.threads").write_text(str(tid))
+                        quota, period = map(int, (child / "cpu.max").read_text().split())
+                        if quota != int(fraction * PERIOD_US) or period != PERIOD_US or (
+                            str(tid) not in (child / "cgroup.threads").read_text().split()
+                        ):
+                            raise RuntimeError("vCPU quota readback failed")
                     else:  # v1: child groups take thread ids in 'tasks'
                         (child / "cpu.cfs_period_us").write_text(str(PERIOD_US))
                         (child / "cpu.cfs_quota_us").write_text(str(int(fraction * PERIOD_US)))
                         (child / "tasks").write_text(str(tid))
+                        if (int((child / "cpu.cfs_quota_us").read_text()) != int(fraction * PERIOD_US)
+                                or int((child / "cpu.cfs_period_us").read_text()) != PERIOD_US
+                                or str(tid) not in (child / "tasks").read_text().split()):
+                            raise RuntimeError("vCPU quota readback failed")
                 self.core_fraction = fraction
                 return f"{self.method}-per-vcpu"
             except OSError:
-                pass  # per-thread groups not allowed here: fall back below
+                # Do not mix partially applied per-thread quotas with a total cap.
+                tasks = "cgroup.threads" if self.method == "cgroup2" else "tasks"
+                for child in self._cg.glob("vcpu*"):
+                    for tid in (child / tasks).read_text().split():
+                        (self._cg / tasks).write_text(tid)
+                    child.rmdir()
         if not tids:
             raise RuntimeError("no vCPU threads found (QEMU needs -name ...,debug-threads=on)")
-        total = min(self.host_cores, fraction * len(tids))
+        total = min(self.host_cores, fraction)
         if self._cg and self.method == "cgroup2":
             (self._cg / "cpu.max").write_text(f"{int(total * PERIOD_US)} {PERIOD_US}")
         elif self._cg and self.method == "cgroup1":
             (self._cg / "cpu.cfs_quota_us").write_text(str(int(total * PERIOD_US)))
-        else:
-            self.host_cores = total  # duty loop reads it on its next start
         self.core_fraction = fraction
         return f"{self.method}-total"
 

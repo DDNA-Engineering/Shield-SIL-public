@@ -35,7 +35,11 @@ def _up(args: argparse.Namespace) -> int:
     sil = ShieldSIL(profile=_load(args), instance=args.instance)
     print("booting the emulated Shield ...", flush=True)
     t0 = time.monotonic()
-    sil.start()
+    with sil:
+        return _serve(sil, args.instance, t0)
+
+
+def _serve(sil: ShieldSIL, instance: int, t0: float) -> int:
     print(f"ready in {time.monotonic() - t0:.0f} s (CPU cap: {sil.cpucap.method if sil.cpucap else 'none'})")
     if sil.speed:
         print(f"speed limit: {sil.speed}")
@@ -49,7 +53,7 @@ def _up(args: argparse.Namespace) -> int:
     print(f"  LAN shell: sudo ip netns exec {sil.net.ns['lan']} bash   "
           f"(device LAN is {sil.profile['network']['lan_ip']})")
     from .control import ControlServer, socket_path
-    ctl = ControlServer(sil, socket_path(args.instance))
+    ctl = ControlServer(sil, socket_path(instance))
     print("Ctrl-C to stop.")
     stop = False
 
@@ -64,7 +68,9 @@ def _up(args: argparse.Namespace) -> int:
             time.sleep(0.5)
     finally:
         ctl.close()
-        sil.stop()
+    if sil.power_lost.is_set():
+        print(f"Shield lost power, disk preserved in {sil.run_dir}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -108,11 +114,12 @@ def _ctl(args: argparse.Namespace) -> int:
 
 
 def _images(args: argparse.Namespace) -> int:
-    default = Profile.load(args.profile).image_name
+    profile = Profile.load(args.profile)
+    default = profile.image_name
     for name in images.names():
         e = images.get(name)
         mark = "*" if name == default else " "
-        state = "built" if e.built else "not built"
+        state = "built" if e.current(profile["compute"]["emmc_gb"]) else "not built"
         print(f"{mark} {name:<18} {state:<10} {e.description}")
     print("\n* default. Build: image/build.sh <name>   Use: shield-sil --image <name> up")
     return 0
@@ -125,6 +132,10 @@ def _build_image(args: argparse.Namespace) -> int:
         names = images.names()
     for name in names:
         images.get(name)  # fail fast on a typo, before any download
+    if args.plan:
+        for name in names:
+            print(name, images.get(name).build["builder"])
+        return 0
     for name in names:
         print(f"== building {name}", flush=True)
         r = images.build(name, emmc_gb=int(prof["compute"]["emmc_gb"]), check=False)
@@ -161,6 +172,10 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("calibrate", help="measure guest CPU speed against the device reference")
     c.set_defaults(fn=_calibrate)
     sub.add_parser("images", help="list the images in the catalog").set_defaults(fn=_images)
+    current = sub.add_parser("image-current", help="check build inputs and image artifacts")
+    current.add_argument("name")
+    current.set_defaults(fn=lambda a: 0 if images.get(a.name).current(
+        Profile.load(a.profile)["compute"]["emmc_gb"]) else 1)
     k = sub.add_parser("ctl", help="act on a running SIL (from `up`): button SECONDS | link PORT up|down")
     k.add_argument("action", choices=["button", "link"])
     k.add_argument("values", nargs="*")
@@ -168,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("build-image", help="build images from the catalog (default: the profile's image)")
     b.add_argument("names", nargs="*", help="image names")
     b.add_argument("--all", action="store_true", help="build every image in the catalog")
+    b.add_argument("--plan", action="store_true", help="list selected images and their builders without building")
     b.set_defaults(fn=_build_image)
     sub.add_parser("profile", help="print the resolved hardware profile").set_defaults(fn=_profile)
     args = ap.parse_args(argv)
