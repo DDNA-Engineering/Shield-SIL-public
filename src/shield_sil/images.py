@@ -189,7 +189,9 @@ def build(name: str, emmc_gb: int, check: bool = True) -> subprocess.CompletedPr
         fingerprint = entry.fingerprint(emmc_gb)
         manifest = entry.out_dir / "image.json"
         manifest.unlink(missing_ok=True)
-        result = subprocess.run(["bash", str(script)], env=env, check=check)
+        # U-Boot's merge_config.sh creates a temporary file in its working
+        # directory. Keep that file under build/ even on a read-only checkout.
+        result = subprocess.run(["bash", str(script)], cwd=entry.out_dir, env=env, check=check)
         if result.returncode == 0:
             meta = json.loads(manifest.read_text())
             if meta.get("image") != name or fingerprint != entry.fingerprint(emmc_gb):
